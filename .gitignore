@@ -3,3 +3,6 @@ __pycache__/
 .env
 certs/
 debug_images/
+# machine keys (khoa_may) of the paired devices - secrets
+executor_keys.json
+executor_keys.json.tmp

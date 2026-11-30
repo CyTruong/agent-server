@@ -1,38 +1,11 @@
-"""Screenshot helpers shared by the runner and grounding code."""
-
-
-def annotate_grid(jpeg: bytes, step: int = 100):
-    """Draw a labelled coordinate grid over the screenshot so the vision model
-    can READ pixel coordinates off the gridlines instead of guessing. Returns
-    (png_bytes, (w, h)). This image goes only to the local Ollama, not the relay,
-    so size is unconstrained. Returns the original bytes if Pillow is missing."""
-    try:
-        from io import BytesIO
-        from PIL import Image, ImageDraw
-    except Exception:  # noqa: BLE001
-        return jpeg, (0, 0)
-    im = Image.open(BytesIO(jpeg)).convert("RGB")
-    w, h = im.size
-    d = ImageDraw.Draw(im)
-    red = (255, 40, 40)
-    for x in range(0, w, step):
-        d.line([(x, 0), (x, h)], fill=red, width=1)
-        if x:
-            d.text((x + 1, 1), str(x), fill=red)
-    for y in range(0, h, step):
-        d.line([(0, y), (w, y)], fill=red, width=1)
-        if y:
-            d.text((1, y + 1), str(y), fill=red)
-    out = BytesIO()
-    im.save(out, format="PNG")
-    return out.getvalue(), (w, h)
+"""Small image helpers (Pillow). Every helper fails soft: None / the input."""
+from io import BytesIO
 
 
 def frame_signature(image: bytes, size: tuple = (32, 18)):
     """A tiny grayscale thumbnail used to tell whether the screen changed, or None
     if the image cannot be read."""
     try:
-        from io import BytesIO
         from PIL import Image
         return Image.open(BytesIO(image)).convert("L").resize(size, Image.BOX).tobytes()
     except Exception:  # noqa: BLE001
@@ -41,16 +14,44 @@ def frame_signature(image: bytes, size: tuple = (32, 18)):
 
 def frames_similar(a: bytes, b: bytes, tolerance: float = 2.5) -> bool:
     """Mean absolute difference of two signatures (0-255 scale) within tolerance.
-    A blinking caret or clock barely moves it; a scrolled page moves it a lot."""
-    if not a or len(a) != len(b):
+    A blinking caret or text typed into one field barely moves it; a dialog
+    opening or a scrolled page moves it a lot."""
+    if not a or not b or len(a) != len(b):
         return False
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a) <= tolerance
+
+
+def same_screen(a: bytes, b: bytes) -> bool:
+    """Two encoded screenshots show (practically) the same screen."""
+    return frames_similar(frame_signature(a), frame_signature(b))
+
+
+CHANGE_GRID = (64, 36)   # cells of ~20x20 px on a 1280x720 frame
+CHANGE_LEVEL = 20        # mean grey difference of one cell that counts as a change
+
+
+def changed_outside(a: bytes, b: bytes, keep: tuple | None = None) -> bool:
+    """Whether anything changed between two screenshots outside `keep` (a box in
+    0..1 fractions of the frame: x0, y0, x1, y1). Unlike same_screen it looks
+    cell by cell, so a small message box or a line of red text beside a field
+    counts, while a blinking caret or JPEG noise does not. Unreadable -> True."""
+    sa, sb = frame_signature(a, CHANGE_GRID), frame_signature(b, CHANGE_GRID)
+    if not sa or not sb or len(sa) != len(sb):
+        return True
+    cols, rows = CHANGE_GRID
+    for i, (x, y) in enumerate(zip(sa, sb)):
+        if abs(x - y) <= CHANGE_LEVEL:
+            continue
+        cx, cy = (i % cols + 0.5) / cols, (i // cols + 0.5) / rows
+        if keep and keep[0] <= cx <= keep[2] and keep[1] <= cy <= keep[3]:
+            continue
+        return True
+    return False
 
 
 def image_size(image: bytes):
     """(width, height) of an encoded image, or None."""
     try:
-        from io import BytesIO
         from PIL import Image
         return Image.open(BytesIO(image)).size
     except Exception:  # noqa: BLE001
@@ -60,7 +61,6 @@ def image_size(image: bytes):
 def crop_image(image: bytes, box: tuple):
     """PNG of the (x0, y0, x1, y1) part of an encoded image, or None."""
     try:
-        from io import BytesIO
         from PIL import Image
         im = Image.open(BytesIO(image)).convert("RGB")
         x0, y0, x1, y1 = (int(round(v)) for v in box)
@@ -75,7 +75,6 @@ def crop_image(image: bytes, box: tuple):
 def upscale(image: bytes, factor: int = 2) -> bytes:
     """The image enlarged (PNG) so small text is readable; the input on failure."""
     try:
-        from io import BytesIO
         from PIL import Image
         im = Image.open(BytesIO(image)).convert("RGB")
         im = im.resize((im.width * factor, im.height * factor), Image.LANCZOS)
@@ -86,12 +85,11 @@ def upscale(image: bytes, factor: int = 2) -> bytes:
         return image
 
 
-def prune_images(messages: list, keep: int) -> int:
-    """Drop images from all but the newest `keep` messages that carry one, in
-    place, leaving a text note. Returns how many were dropped."""
-    with_images = [m for m in messages if isinstance(m, dict) and m.get("images")]
-    stale = with_images[:-keep] if keep > 0 else with_images
-    for message in stale:
-        del message["images"]
-        message["content"] = (message.get("content") or "") + " [ảnh cũ đã được lược bỏ]"
-    return len(stale)
+def image_mime(image: bytes) -> str:
+    if image[:2] == b"\xff\xd8":
+        return "image/jpeg"
+    if image[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if image[:4] == b"RIFF" and image[8:12] == b"WEBP":
+        return "image/webp"
+    return "application/octet-stream"

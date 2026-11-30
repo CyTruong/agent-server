@@ -2,9 +2,3 @@ ollama>=0.3.0
 websockets>=13.0
 python-dotenv>=1.0.0
 pillow>=10.0.0
-numpy>=1.24.0
-# web_search tool (SEARCH_BACKEND=ddgs). No API key. Tavily uses only stdlib.
-ddgs>=6.0
-# Optional: cleaner main-content extraction for fetch_url / SEARCH_FETCH.
-# Code falls back to a regex tag-strip if this is missing.
-trafilatura>=1.8.0

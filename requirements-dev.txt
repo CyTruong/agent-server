@@ -1,2 +1,4 @@
 -r requirements.txt
 pytest>=8.0,<9
+# tests check every protocol message against docs/executor-protocol.schema.json
+jsonschema>=4.18

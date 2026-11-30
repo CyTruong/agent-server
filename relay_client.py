@@ -1,4 +1,4 @@
-"""WebSocket client to the VPS relay for the Linux AI agent.
+"""WebSocket client to the VPS relay (the ESP32 devices) for the Linux agent.
 
 TLS is verified against the private CA (certs/ca.pem) produced by
 tools/make_relay_ca.sh - the same CA the firmware pins - so the agent trusts
@@ -6,8 +6,9 @@ only our own relay, reached by IP. Auth is a Bearer token in the upgrade
 request. Auto-reconnects with capped backoff.
 
 Message correlation: call_device() sends a `device_call` with a fresh
-request_id and awaits the matching `device_result`. Inbound `chat`/`cancel`
-(relayed from the browser via the ESP32) are handed to callbacks.
+request_id and awaits the matching `device_result`. Inbound `cancel` (the Stop
+button on the device's page or its emergency-stop key) and `chat` are handed to
+callbacks.
 
 Several devices can share the relay: the relay stamps each device message with
 its `device_id`, and calls/frames here are kept apart by that id.
@@ -39,7 +40,6 @@ class RelayClient:
         self._frame_sizes: dict[str, tuple[int, int]] = {}
         self.on_chat: Optional[Callable[[dict], Awaitable[None]]] = None
         self.on_cancel: Optional[Callable[[dict], Awaitable[None]]] = None
-        self.on_confirm: Optional[Callable[[dict], Awaitable[None]]] = None
 
     async def run_forever(self):
         """Connect and pump messages, reconnecting on drop (backoff 1..30s)."""
@@ -85,8 +85,6 @@ class RelayClient:
             await self.on_chat(msg)
         elif mtype == "cancel" and self.on_cancel:
             await self.on_cancel(msg)
-        elif mtype == "confirm" and self.on_confirm:
-            await self.on_confirm(msg)
         elif mtype == "frame":
             # Firmware that tags frames lets us drop a late one from an older
             # request; an untagged frame goes to whoever waits on that device.
@@ -147,7 +145,7 @@ class RelayClient:
         await self._ws.send(json.dumps(msg))
 
     async def send_ui(self, msg: dict):
-        """Progress/assistant/done/error/confirm_request toward the browser."""
+        """progress/done/error/cancel toward the device (best-effort)."""
         try:
             await self._send(msg)
         except Exception:  # noqa: BLE001 - UI updates are best-effort; the socket
