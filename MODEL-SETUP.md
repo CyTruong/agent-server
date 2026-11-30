@@ -65,16 +65,99 @@ Log ghi `định vị: pt=(x,y) norm1000 gửi=WxH -> màn hình(sx,sy)` và `mo
 tự`; nội dung đọc được không bao giờ vào log. Để xem vùng đã đọc, bật tạm
 `SAVE_IMAGES=true` (ảnh chứa dữ liệu nghiệp vụ: tắt và xoá `IMAGE_DIR` sau khi xong).
 
-## 4. Tuỳ chọn: model định vị riêng (UI-TARS)
+## 4. Tuỳ chọn: UI-TARS trên một máy GPU khác
 
-Chỉ dùng khi GPU chứa được **cả hai** model cùng lúc. Trên GPU 12 GB, mỗi lần đổi model
-đẩy model kia ra (~5–35 s mỗi lần) và làm AgentOffice phải nạp lại.
+Dùng khi qwen3.5 hay trả `khong_thay` với phần tử **không có chữ** (biểu tượng trên thanh
+công cụ) hoặc giao diện rất dày. Đọc chữ vẫn dùng `qwen3.5:9b` chung với AgentOffice;
+chỉ bước định vị đi sang máy GPU, nên không model nào phải nạp đi nạp lại.
 
-    ollama pull hf.co/Mungert/UI-TARS-1.5-7B-GGUF:Q4_K_M
+**Không** nạp UI-TARS vào Ollama dùng chung trên server: Ollama ở đó giữ một model mỗi
+lúc (`OLLAMA_MAX_LOADED_MODELS=1`) và 12 GB không đủ cho cả hai, nên mỗi thao tác sẽ đổi
+model (qwen3.5 nạp lại ~37 s) và AgentOffice chậm theo.
 
-    GROUND_MODEL=hf.co/Mungert/UI-TARS-1.5-7B-GGUF:Q4_K_M
+### 4.1. Trên máy GPU
+
+1. Cài Ollama (Linux: `curl -fsSL https://ollama.com/install.sh | sh`; Windows: bản cài
+   từ ollama.com). Cần GPU còn trống khoảng 6–7 GB.
+2. Cho Ollama nghe mạng và giữ model trong GPU:
+
+       # Linux (systemd): sudo systemctl edit ollama, thêm:
+       [Service]
+       Environment="OLLAMA_HOST=0.0.0.0:11434"
+       Environment="OLLAMA_KEEP_ALIVE=-1"
+       # rồi: sudo systemctl restart ollama
+       # Windows: đặt 2 biến môi trường hệ thống trên rồi khởi động lại Ollama.
+
+3. Tải model:
+
+       ollama pull hf.co/Mungert/UI-TARS-1.5-7B-GGUF:Q4_K_M
+
+   Nếu bản Ollama không nhận ảnh với bản này: tải GGUF + `mmproj` rồi `ollama create`
+   (Modelfile 2 dòng `FROM`), đặt tên có chữ `tars` (vd. `ui-tars`).
+4. **Chặn cổng 11434** cho mọi máy trừ server chạy linux-agent: API Ollama không có
+   xác thực, và ảnh gửi sang là ảnh màn hình chứa dữ liệu nghiệp vụ (HTTP không mã hoá).
+   Tốt nhất đi qua Tailscale/WireGuard hoặc LAN riêng.
+
+       # Linux (ufw), 100.65.208.44 = server:
+       sudo ufw allow from 100.65.208.44 to any port 11434 proto tcp
+       sudo ufw deny 11434/tcp
+
+### 4.1b. Cách đang dùng: Docker + Tailscale trên máy Windows (MSI, RTX 2060 6 GB)
+
+File [tools/ui-tars/docker-compose.yml](../tools/ui-tars/docker-compose.yml): Ollama 0.40.9
+(cùng bản với server), GPU, giữ model trong GPU, cổng **chỉ mở trên IP Tailscale** của máy
+(đặt trong `tools/ui-tars/.env`, xem `.env.example`).
+
+    cd tools/ui-tars
+    docker compose up -d
+    docker exec ui-tars-ollama ollama pull hf.co/Mungert/UI-TARS-1.5-7B-GGUF:Q4_K_M
+
+Đo ngày 2026-12-01: model 5,63 GB, trên GPU 6 GB chỉ ~65 % nằm trong VRAM (phần còn lại
+chạy CPU); form 1600×900 tiếng Việt 10/10 điểm trúng (lệch thường < 3 px), ~3–4 s mỗi lần
+khi đã nạp, lần đầu ~15 s. Nếu bật thêm container dùng GPU (vd. embeddings của
+agentoffice-dev) thì phần chạy CPU tăng, chậm hơn.
+
+Để server gọi được vào máy này cần **hai lớp cho phép**:
+
+1. Windows Firewall: luật vào `UI-TARS Ollama (Tailscale, chi server)` (TCP 11434, IP
+   Tailscale của máy, chỉ từ `100.65.208.44`) - đã tạo.
+2. **ACL của Tailscale**: server là thiết bị gắn tag `tag:server-doitacchanthuc`; ACL hiện
+   chỉ cho thiết bị của user kết nối vào máy này. Thêm vào policy (admin console →
+   Access controls), rồi lưu:
+
+       // "grants" (cú pháp mới):
+       {"src": ["tag:server-doitacchanthuc"], "dst": ["100.124.54.113"], "ip": ["tcp:11434"]}
+       // hoặc "acls" (cú pháp cũ):
+       {"action": "accept", "src": ["tag:server-doitacchanthuc"], "dst": ["100.124.54.113:11434"]}
+
+Docker Desktop phải đang chạy và Tailscale đã có IP thì container mới mở được cổng
+(container tự khởi động lại, `restart: unless-stopped`).
+
+### 4.2. Trên server (`.env` của linux-agent)
+
+    GROUND_HOST=192.168.1.50                       # IP máy GPU (hoặc IP:port, http://...)
+    GROUND_MODEL=hf.co/Mungert/UI-TARS-1.5-7B-GGUF:Q4_K_M   # đúng như `ollama list`
     GROUND_NUM_CTX=4096
+    GROUND_STYLE=auto        # tên có "tars" -> câu hỏi click(start_box=...)
     GROUND_COORD=auto        # UI-TARS-1.5: pixel ảnh đã gửi
 
-Với UI-TARS, agent dùng câu hỏi dạng `click(start_box=...)` và có thêm gợi ý chữ nhãn,
-cửa sổ.
+Giữ nguyên `OLLAMA_HOST` / `OLLAMA_MODEL` / `OLLAMA_NUM_CTX` (qwen3.5 dùng chung).
+
+### 4.3. Kiểm tra
+
+    ~/cy/llm/venv/bin/python agent.py check
+
+In ra model nào chạy ở máy nào, cảnh báo nếu không kết nối được hoặc thiếu model, rồi cho
+model định vị thử nút "Ghi" trên một ảnh mẫu 1280×720:
+
+- `định vị thử: OK` → xong.
+- Điểm lệch theo tỉ lệ (vd. luôn lệch về góc trên trái) → đổi `GROUND_COORD`
+  (`image` ↔ `norm1000`).
+- `None` → xem log `định vị: ...`; kiểm tra `GROUND_MODEL` đúng tên, `GROUND_STYLE`.
+
+Lần đầu mất thêm thời gian nạp model trên máy GPU. Khi agent chạy, dòng khởi động cũng in
+cấu hình này và cảnh báo tương tự (agent vẫn chạy; thao tác cần định vị sẽ `khong_thay`
+nếu máy GPU không trả lời, trừ khi `goi_y` + `nhan` khớp).
+
+Với UI-TARS, agent dùng câu hỏi `click(start_box=...)` và có thêm gợi ý chữ nhãn, cửa sổ
+(UI-TARS cần gợi ý này; Qwen thì không, xem §2).

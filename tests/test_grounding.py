@@ -83,3 +83,102 @@ def test_typed_text_in_the_field_is_expected_but_red_text_elsewhere_is_not():
     assert not changed_outside(_form(), _form(typed=True), FIELD)
     assert changed_outside(_form(), _form(typed=True))
     assert changed_outside(_form(), _form(typed=True, red=True), FIELD)
+
+
+# --- a pointing model on another GPU machine (GROUND_HOST) ---------------------
+
+@pytest.mark.parametrize("value, url", [
+    ("192.168.1.50", "http://192.168.1.50:11434"),
+    ("192.168.1.50:11500", "http://192.168.1.50:11500"),
+    ("http://gpu-box", "http://gpu-box:11434"),
+    ("https://gpu.example.ts.net:443/", "https://gpu.example.ts.net:443"),
+    ("  ", ""),
+])
+def test_ollama_url_accepts_an_ip(value, url):
+    from config import ollama_url
+    assert ollama_url(value) == url
+
+
+def test_pointing_goes_to_the_gpu_machine_and_reading_stays(monkeypatch):
+    """GROUND_HOST + UI-TARS: the pointing call goes there with the UI-TARS prompt
+    and pixel coordinates; reading still uses the shared model on OLLAMA_HOST."""
+    import llm
+    from fakes import jpeg
+    calls = []
+
+    async def chat(**kw):
+        calls.append(kw)
+        if kw.get("host") == "http://10.0.0.5:11434":
+            return {"message": {"content": "click(start_box='(640,360)')"}}
+        return {"message": {"content": "Mã số thuế"}}
+    monkeypatch.setattr(llm, "chat", chat)
+    for name, value in {"GROUND_HOST": "http://10.0.0.5:11434", "GROUND_MODEL": "ui-tars",
+                        "GROUND_IS_TARS": True, "GROUND_COORD": "image",
+                        "GROUND_NUM_CTX": 4096}.items():
+        monkeypatch.setattr(grounding, name, value)
+
+    class Probe(grounding.GroundingMixin):
+        device_id, task_id = "pc", "t"
+        raw_frame, scr_w, scr_h = jpeg(), 1920, 1080   # a 1280x720 frame of a 1920x1080 screen
+
+    point = asyncio.run(Probe().ground("nút Ghi", keywords=["Ghi"], window="Tờ khai"))
+    assert point == (960, 540)
+    tars = calls[0]
+    assert tars["host"] == "http://10.0.0.5:11434" and tars["model"] == "ui-tars"
+    assert tars["options"]["num_ctx"] == 4096
+    assert "click(start_box" in tars["messages"][0]["content"]
+    assert "'Ghi'" in tars["messages"][0]["content"]          # UI-TARS keeps the hints
+    asyncio.run(Probe().ask([jpeg()], "đọc"))
+    assert calls[1].get("host") is None and calls[1]["model"] == grounding.MODEL
+
+
+def test_one_ollama_client_per_host():
+    import llm
+    from config import OLLAMA_HOST
+    assert llm.client() is llm.client(OLLAMA_HOST)
+    assert llm.client("http://10.0.0.5:11434") is llm.client("http://10.0.0.5:11434")
+    assert llm.client("http://10.0.0.5:11434") is not llm.client()
+
+
+def test_model_check_reports_what_is_wrong(monkeypatch):
+    import llm
+
+    class Listing:
+        def __init__(self, *names):
+            self.models = [type("M", (), {"model": n})() for n in names]
+
+    class Client:
+        def __init__(self, result):
+            self.result = result
+
+        async def list(self):
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+    clients = {"http://a:11434": Client(Listing("ui-tars:latest", "qwen3.5:9b")),
+               "http://b:11434": Client(ConnectionError("refused"))}
+    monkeypatch.setattr(llm, "client", lambda host=None: clients[host])
+    assert asyncio.run(llm.check("http://a:11434", "ui-tars")) is None
+    assert asyncio.run(llm.check("http://a:11434", "qwen3.5:9b")) is None
+    assert "không có model" in asyncio.run(llm.check("http://a:11434", "other:7b"))
+    assert "không kết nối được" in asyncio.run(llm.check("http://b:11434", "ui-tars"))
+
+
+def test_check_command_points_on_the_sample_screen(monkeypatch, capsys):
+    """`agent.py check` passes when the model points inside the sample button."""
+    import agent
+    import llm
+    frame, (x0, y0, x1, y1) = agent.sample_screen()
+    cx, cy = (x0 + x1) / 2 * 1000 / 1280, (y0 + y1) / 2 * 1000 / 720
+
+    async def chat(**kw):
+        return {"message": {"content": '{"point_2d": [%d, %d]}' % (cx, cy)}}
+
+    async def check(host, model, timeout=5.0):
+        return None
+    monkeypatch.setattr(llm, "chat", chat)
+    monkeypatch.setattr(llm, "check", check)
+    with pytest.raises(SystemExit) as end:
+        agent.main(["check"])
+    assert end.value.code == 0
+    assert "định vị thử: OK" in capsys.readouterr().out

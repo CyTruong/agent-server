@@ -6,8 +6,9 @@ One vision model (OLLAMA_MODEL, e.g. qwen3.5:9b) does both:
     from captures at native resolution when the PC can make them.
 
 Every call uses the same model, num_ctx and think=false, so when that model is
-the one AgentOffice keeps loaded, Ollama never reloads it. GROUND_MODEL can name
-a separate pointing model (UI-TARS) instead, at the cost of a swap each way.
+the one AgentOffice keeps loaded, Ollama never reloads it. GROUND_MODEL (+
+GROUND_HOST) can name a separate pointing model (UI-TARS), ideally on another GPU
+machine: then pointing goes there and reading stays on the shared model.
 """
 import asyncio
 import json
@@ -21,6 +22,7 @@ from agent_log import log
 from config import (
     GROUND_COORD,
     GROUND_FULLRES,
+    GROUND_HOST,
     GROUND_IS_TARS,
     GROUND_MAX_SIDE,
     GROUND_MODEL,
@@ -166,7 +168,7 @@ class GroundingMixin:
             prompt = GROUND_PROMPT.format(target=target)
         try:
             resp = await llm.chat(
-                timeout=GROUND_TIMEOUT, model=GROUND_MODEL, think=False,
+                timeout=GROUND_TIMEOUT, host=GROUND_HOST, model=GROUND_MODEL, think=False,
                 options={"num_ctx": GROUND_NUM_CTX, "temperature": 0},
                 messages=[{"role": "user", "content": prompt, "images": [buf.getvalue()]}])
             txt = (resp["message"].get("content") or "").strip()
@@ -179,7 +181,8 @@ class GroundingMixin:
             low = str(e).lower()
             if "not found" in low or "no such model" in low or "try pulling" in low:
                 self._ground_ok = False
-                log(f"định vị: model '{GROUND_MODEL}' chưa có trong Ollama -> không định vị được")
+                log(f"định vị: model '{GROUND_MODEL}' chưa có trong Ollama {GROUND_HOST} "
+                    "-> không định vị được")
             else:
                 log(f"định vị: lỗi ({e})")
             return None

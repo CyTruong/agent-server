@@ -9,11 +9,15 @@ import ssl
 import agent_log
 from agent_log import log
 from relay_client import RelayClient
+from screen import DeviceError
 
 from .device import Device, DeviceChannel
 from .office_client import OfficeClient
 from .office_http import uploader
 from .session import Session
+
+RELAY_WAIT_S = 10     # at start: how long to wait for the relay before the probe
+SCREEN_PROBE_S = 12   # at start: one screenshot per device, at most this long
 
 NOT_CHAT = ("Máy này đang ở chế độ máy thực thi AgentOffice: thao tác do AgentOffice gửi, "
             "không nhận lệnh chat. Phím dừng khẩn cấp: phím D trên thiết bị.")
@@ -36,8 +40,29 @@ class ExecutorHub:
 
     async def run(self) -> None:
         tasks = [asyncio.create_task(self.relay.run_forever())]
+        await self.learn_screens()
         tasks += [asyncio.create_task(client.run()) for client in self.clients]
         await asyncio.gather(*tasks)
+
+    async def learn_screens(self) -> None:
+        """One screenshot per device before greeting AgentOffice, so the first `chao`
+        carries the screen size (AgentOffice keys its remembered `goi_y` points by
+        it). No side effect on the PC; a device that is offline is skipped (its
+        `man_hinh` stays null until a later reconnect)."""
+        for _ in range(int(RELAY_WAIT_S / 0.2)):
+            if getattr(self.relay, "connected", True):
+                break
+            await asyncio.sleep(0.2)
+
+        async def one(device_id: str, device: Device) -> None:
+            try:
+                await asyncio.wait_for(device.screenshot(), SCREEN_PROBE_S)
+                w, h = device.screen_size()
+                log(f"máy '{device_id}': màn hình {w}x{h}")
+            except (asyncio.TimeoutError, DeviceError) as e:
+                log(f"máy '{device_id}': chưa chụp được màn hình ({e or 'timeout'}); "
+                    "gửi chao không kèm cỡ màn hình")
+        await asyncio.gather(*(one(i, s.device) for i, s in self.sessions.items()))
 
     async def on_chat(self, msg: dict) -> None:
         device_id = str(msg.get("device_id") or "")

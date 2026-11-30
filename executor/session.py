@@ -17,7 +17,7 @@ from typing import Awaitable, Callable
 
 import agent_log
 from agent_log import log
-from config import EXECUTOR_VERSION
+from config import EXECUTOR_GROUP, EXECUTOR_VERSION
 
 from .actions import Actions, Outcome
 from .protocol import (
@@ -70,10 +70,12 @@ class Session:
 
     def hello(self) -> dict:
         w, h = self.device.screen_size()
+        # Unknown until the first screenshot: then the whole man_hinh is null
+        # (AgentOffice requires rong/cao >= 1 when the object is there).
+        screen = {"rong": int(w), "cao": int(h), "ti_le": None} if w and h else None
         return message("chao", may_id=self.may_id, phien_ban=EXECUTOR_VERSION,
-                       ky_nang=list(KY_NANG), bang_ma=list(BANG_MA),
-                       man_hinh={"rong": w or None, "cao": h or None, "ti_le": None},
-                       gan_nhat=self.gan_nhat)
+                       nhom=EXECUTOR_GROUP, ky_nang=list(KY_NANG), bang_ma=list(BANG_MA),
+                       man_hinh=screen, gan_nhat=self.gan_nhat)
 
     async def linked(self, send: Callable[[dict], Awaitable[bool]], chao_lai: dict) -> None:
         """chao_lai ok: drop a run the server no longer has, then deliver what is owed."""
@@ -134,6 +136,8 @@ class Session:
             "huy": self._on_huy,
             "ket_thuc_phien": self._on_ket_thuc_phien,
             "loi_giao_thuc": self._on_loi_giao_thuc,
+            "tam_dung": self._on_tam_dung,
+            "tiep_tuc": self._on_tiep_tuc,
         }.get(loai)
         if handler is None:
             log(f"bỏ qua tin nhắn lạ: {loai!r}")
@@ -207,6 +211,22 @@ class Session:
     async def _on_huy(self, msg: dict) -> None:
         if self.phien and msg.get("phien_id") == self.phien.id and not self.stopped:
             await self._stop("theo_yeu_cau")
+
+    async def _on_tam_dung(self, msg: dict) -> None:
+        """AgentOffice asks the user on the web (AgentOffice extension): the screen
+        stays as it is; the observer at the machine sees why."""
+        if not self.phien or msg.get("phien_id") != self.phien.id:
+            return
+        log(f"phiên {self.phien.id} tạm dừng: chờ người dùng trên AgentOffice")
+        reason = " ".join(str(msg.get("ly_do") or "").split())
+        await self.device.status(self.phien.id, f"Chờ người dùng trả lời trên AgentOffice: "
+                                 f"{reason}"[:160])
+
+    async def _on_tiep_tuc(self, msg: dict) -> None:
+        if not self.phien or msg.get("phien_id") != self.phien.id:
+            return
+        log(f"phiên {self.phien.id} chạy tiếp")
+        await self.device.status(self.phien.id, f"Chạy tiếp: {self.phien.ten}"[:160])
 
     async def _on_ket_thuc_phien(self, msg: dict) -> None:
         if not self.phien or msg.get("phien_id") != self.phien.id:

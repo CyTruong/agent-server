@@ -41,6 +41,10 @@ class RelayClient:
         self.on_chat: Optional[Callable[[dict], Awaitable[None]]] = None
         self.on_cancel: Optional[Callable[[dict], Awaitable[None]]] = None
 
+    @property
+    def connected(self) -> bool:
+        return self._ws is not None
+
     async def run_forever(self):
         """Connect and pump messages, reconnecting on drop (backoff 1..30s)."""
         backoff = 1

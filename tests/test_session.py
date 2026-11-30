@@ -280,3 +280,37 @@ def test_unknown_or_bad_messages_are_ignored(msg):
         await h.session.handle(msg)
         assert h.sent == []
     go(t)
+
+
+def test_hello_before_any_screenshot_sends_no_screen_and_names_the_group():
+    """AgentOffice requires rong/cao >= 1 when man_hinh is there: unknown -> null."""
+    class NoScreenYet(FakePC):
+        frame_sw = frame_sh = 0
+    session = Session(Device(NoScreenYet()))
+    session.may_id = "M1"
+    hello = session.hello()
+    assert_valid(VALIDATOR, hello)
+    assert hello["man_hinh"] is None
+    assert hello["nhom"] == session_mod.EXECUTOR_GROUP and hello["nhom"]
+    h = Harness()
+    assert h.session.hello()["man_hinh"] == {"rong": 1920, "cao": 1080, "ti_le": None}
+
+
+def test_pause_and_resume_show_on_the_device_page_only():
+    async def t(h):
+        await h.link()
+        await h.handle(START)
+        sent = len(h.sent)
+        await h.handle({"loai": "tam_dung", "v": 1, "phien_id": "P",
+                        "ly_do": "Ô Mã số thuế\nđọc lại khác", "toi_da_s": 900})
+        assert "Chờ người dùng" in h.pc.ui[-1]["message"]
+        assert "\n" not in h.pc.ui[-1]["message"]
+        await h.handle({"loai": "tiep_tuc", "v": 1, "phien_id": "P"})
+        assert h.pc.ui[-1]["message"].startswith("Chạy tiếp")
+        await h.handle({"loai": "tam_dung", "v": 1, "phien_id": "OTHER", "ly_do": "x"})
+        assert h.pc.ui[-1]["message"].startswith("Chạy tiếp")
+        assert len(h.sent) == sent                  # nothing goes back to the server
+        await h.handle(op("nhap", gia_tri="x"))      # the run carries on
+        await h.settle()
+        assert h.of("ket_qua")[0]["trang_thai"] == "ok"
+    go(t)

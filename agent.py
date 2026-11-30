@@ -11,6 +11,7 @@ docs/EXECUTOR_PROTOCOL.md. Settings: .env.example.
     python agent.py                               run every paired device
     python agent.py pair <device_id> <ma_ghep> [--ten TEN] [--server URL]
     python agent.py list
+    python agent.py check                          models reachable + a pointing test
     python agent.py unpair <device_id>
 """
 import argparse
@@ -22,9 +23,14 @@ from config import (
     AGENT_TOKEN,
     CA_FILE,
     EXECUTOR_KEYS,
+    GROUND_HOST,
     GROUND_MODEL,
+    GROUND_NUM_CTX,
+    GROUND_SHARED,
+    GROUND_STYLE,
     MODEL,
     NUM_CTX,
+    OLLAMA_HOST,
     OFFICE_CA_FILE,
     OFFICE_URL,
     RELAY_URL,
@@ -34,6 +40,84 @@ from executor.keystore import KeyStore
 
 def office_ssl() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=OFFICE_CA_FILE or None)
+
+
+async def check_models() -> bool:
+    """Print which model runs where, and warn (without stopping) when an Ollama is
+    unreachable or lacks its model. True when both are fine."""
+    import llm
+
+    print(f"[agent] đọc chữ: {MODEL} @ {OLLAMA_HOST} (ctx {NUM_CTX})")
+    if GROUND_SHARED:
+        print("[agent] định vị: cùng model trên")
+    else:
+        print(f"[agent] định vị: {GROUND_MODEL} @ {GROUND_HOST} "
+              f"(kiểu {GROUND_STYLE}, ctx {GROUND_NUM_CTX})")
+    problems = [await llm.check(OLLAMA_HOST, MODEL)]
+    if not GROUND_SHARED:
+        problems.append(await llm.check(GROUND_HOST, GROUND_MODEL))
+    for problem in filter(None, problems):
+        print(f"[agent] CẢNH BÁO: {problem}")
+    return not any(problems)
+
+
+def sample_screen() -> tuple:
+    """A 1280x720 test screen (JPEG) with a "Ghi" button at a known place:
+    (image, (x0, y0, x1, y1) of the button)."""
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    im = Image.new("RGB", (1280, 720), (240, 240, 240))
+    d = ImageDraw.Draw(im)
+    try:
+        font = ImageFont.load_default(size=22)
+    except TypeError:   # Pillow < 10.1
+        font = ImageFont.load_default()
+    d.rectangle([0, 0, 1280, 30], fill=(0, 90, 160))
+    d.text((10, 4), "To khai nhap khau", font=font, fill="white")
+    for i, label in enumerate(["Ma so thue", "Ten nguoi nhap khau", "Dia chi"]):
+        y = 90 + i * 60
+        d.text((40, y + 6), label, font=font, fill="black")
+        d.rectangle([300, y, 900, y + 36], fill="white", outline=(120, 120, 120))
+    box = (820, 600, 980, 648)
+    for x0, name in ((480, "Huy"), (650, "In"), (box[0], "Ghi")):
+        d.rectangle([x0, 600, x0 + 160, 648], fill=(225, 225, 225), outline=(90, 90, 90))
+        d.text((x0 + 60, 612), name, font=font, fill="black")
+    out = BytesIO()
+    im.save(out, format="JPEG", quality=90)
+    return out.getvalue(), box
+
+
+def cmd_check() -> None:
+    """Models reachable, and one pointing test on a sample screen."""
+    import time
+
+    from grounding import GroundingMixin
+
+    class Probe(GroundingMixin):
+        device_id, task_id = "check", "check"
+
+        def __init__(self, frame):
+            self.raw_frame, self.scr_w, self.scr_h = frame, 1280, 720
+
+    async def main():
+        ok = await check_models()
+        frame, (x0, y0, x1, y1) = sample_screen()
+        started = time.monotonic()
+        point = await Probe(frame).ground("nút Ghi", keywords=["Ghi"])
+        took = time.monotonic() - started
+        if point and x0 <= point[0] <= x1 and y0 <= point[1] <= y1:
+            print(f"[check] định vị thử: OK, điểm {point} nằm trong nút Ghi {x0, y0, x1, y1} "
+                  f"({took:.1f} s, gồm cả nạp model nếu là lần đầu)")
+        else:
+            ok = False
+            print(f"[check] định vị thử: SAI, điểm {point}, nút Ghi ở {x0, y0, x1, y1} ({took:.1f} s)."
+                  " Điểm lệch theo tỉ lệ -> đổi GROUND_COORD (image <-> norm1000); None -> xem log "
+                  "và GROUND_MODEL / GROUND_STYLE.")
+        raise SystemExit(0 if ok else 1)
+
+    asyncio.run(main())
 
 
 def cmd_run(store: KeyStore) -> None:
@@ -48,7 +132,8 @@ def cmd_run(store: KeyStore) -> None:
 
     async def main():
         hub = ExecutorHub(RelayClient(RELAY_URL, AGENT_TOKEN, CA_FILE), devices, office_ssl())
-        print(f"[agent] relay={RELAY_URL} | đọc chữ: {MODEL} | định vị: {GROUND_MODEL} (ctx {NUM_CTX})")
+        print(f"[agent] relay={RELAY_URL}")
+        await check_models()
         for device_id, entry in devices.items():
             print(f"[agent] máy '{device_id}' -> may_id {entry['may_id']} ({entry['ws_url']})")
         await hub.run()
@@ -92,6 +177,7 @@ def main(argv=None) -> None:
     p.add_argument("--ten", help="tên máy hiện trên AgentOffice (mặc định = device_id)")
     p.add_argument("--server", help="https://... của AgentOffice (mặc định OFFICE_URL)")
     sub.add_parser("list", help="liệt kê các máy đã ghép")
+    sub.add_parser("check", help="kiểm tra Ollama / model và định vị thử trên ảnh mẫu")
     p = sub.add_parser("unpair", help="xoá khoá của một máy (thu hồi trên web nữa)")
     p.add_argument("device_id")
     args = parser.parse_args(argv)
@@ -102,6 +188,8 @@ def main(argv=None) -> None:
         cmd_pair(store, args)
     elif args.cmd == "list":
         cmd_list(store)
+    elif args.cmd == "check":
+        cmd_check()
     elif args.cmd == "unpair":
         print("Đã xoá." if store.remove(args.device_id) else "Không có máy này.")
 

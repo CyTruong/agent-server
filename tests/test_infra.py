@@ -146,3 +146,22 @@ def test_hub_routes_stops_and_refuses_chat(relay):
     assert stops == ["keypad"]
     assert sent[0]["error"] == NOT_CHAT and sent[0]["device_id"] == "pc-a"
     assert sent[1]["error"] == NOT_PAIRED
+
+
+def test_hub_learns_screen_sizes_before_greeting(relay):
+    """The first `chao` must carry man_hinh (AgentOffice keys its goi_y by it); a
+    device that is offline is skipped without holding up the others."""
+    relay._ws = object()                                  # "connected"
+
+    async def call_device(tool, args, task_id, timeout=10.0, request_id="", device_id=""):
+        assert tool == "screenshot"                       # nothing that touches the PC
+        if device_id == "pc-b":
+            raise asyncio.TimeoutError()
+        await relay._dispatch(frame(device_id, sw=1366, request_id=request_id))
+        return {"ok": True, "result": {"detail": "aishot"}}
+    relay.call_device = call_device
+    entry = {**ANSWER, "server": "https://office"}
+    hub = ExecutorHub(relay, {"pc-a": entry, "pc-b": {**entry, "may_id": "m2"}}, None)
+    asyncio.run(hub.learn_screens())
+    assert hub.sessions["pc-a"].hello()["man_hinh"] == {"rong": 1366, "cao": 1080, "ti_le": None}
+    assert hub.sessions["pc-b"].hello()["man_hinh"] is None

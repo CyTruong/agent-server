@@ -1,5 +1,6 @@
 """All environment-driven settings. Import this first: it loads .env."""
 import os
+import socket
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -32,6 +33,9 @@ OFFICE_CA_FILE = os.environ.get("OFFICE_CA_FILE", "")
 # Machine keys (khoa_may) of the paired devices. A secret: written 0600.
 EXECUTOR_KEYS = os.environ.get("EXECUTOR_KEYS", str(HERE / "executor_keys.json"))
 EXECUTOR_VERSION = "0.1.0"
+# `chao.nhom`: the machines of one linux-agent share its GPU, so AgentOffice runs one
+# run at a time per group. Default: this host's name (same for every paired device).
+EXECUTOR_GROUP = (os.environ.get("EXECUTOR_GROUP", "").strip() or socket.gethostname())[:128]
 
 # --- models (Ollama) ------------------------------------------------------------
 # ONE vision model reads text (labels, values, window titles, dialogs) AND points
@@ -41,19 +45,45 @@ EXECUTOR_VERSION = "0.1.0"
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")
 LLM_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "180"))
 NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "8192"))
-# Optional separate pointing model (e.g. UI-TARS). Empty = MODEL: nothing to swap.
-# A separate model on a 12 GB GPU evicts MODEL on every swap (slow, and it makes
-# AgentOffice reload too).
+
+
+def ollama_url(value: str, default_port: int = 11434) -> str:
+    """'192.168.1.50' / '192.168.1.50:11434' / 'http://gpu-box:11434' -> a full URL."""
+    value = value.strip().rstrip("/")
+    if not value:
+        return ""
+    if "://" not in value:
+        value = "http://" + value
+    scheme, rest = value.split("://", 1)
+    host = rest.split("/", 1)[0]
+    if ":" not in host.split("]")[-1]:      # no port given (IPv6 literals in [...])
+        rest = host + f":{default_port}" + rest[len(host):]
+    return f"{scheme}://{rest}"
+
+
+OLLAMA_HOST = ollama_url(os.environ.get("OLLAMA_HOST", "")) or "http://localhost:11434"
+# Optional separate pointing model (e.g. UI-TARS), best on ANOTHER GPU machine:
+# GROUND_HOST = its Ollama (IP, IP:port or URL). Empty GROUND_HOST = OLLAMA_HOST;
+# empty GROUND_MODEL = MODEL. A second model on the shared 12 GB GPU evicts
+# AgentOffice's model on every swap.
+GROUND_HOST = ollama_url(os.environ.get("GROUND_HOST", "")) or OLLAMA_HOST
 GROUND_MODEL = os.environ.get("GROUND_MODEL", "").strip() or MODEL
-GROUND_IS_TARS = "tars" in GROUND_MODEL.lower()
-GROUND_NUM_CTX = (NUM_CTX if GROUND_MODEL == MODEL
+GROUND_SHARED = GROUND_MODEL == MODEL and GROUND_HOST == OLLAMA_HOST
+# Prompt + answer format: 'tars' = click(start_box='(x,y)'), 'qwen' = {"point_2d"}.
+GROUND_STYLE = os.environ.get("GROUND_STYLE", "auto").strip().lower()
+if GROUND_STYLE not in ("tars", "qwen"):
+    GROUND_STYLE = "tars" if "tars" in GROUND_MODEL.lower() else "qwen"
+GROUND_IS_TARS = GROUND_STYLE == "tars"
+# Same model on the same Ollama: same num_ctx, or Ollama reloads it.
+GROUND_NUM_CTX = (NUM_CTX if GROUND_SHARED
                   else int(os.environ.get("GROUND_NUM_CTX", "4096")))
+# Includes loading the model the first time and the network to GROUND_HOST.
 GROUND_TIMEOUT = float(os.environ.get("GROUND_TIMEOUT", "90"))
 # Longest side of the screenshot sent for pointing (fewer image tokens).
 GROUND_MAX_SIDE = int(os.environ.get("GROUND_MAX_SIDE", "1288"))
 GROUND_FULLRES = _flag("GROUND_FULLRES", "false")
 # How the model gives coordinates: 'norm1000' = 0..1000 of the image (Qwen-VL),
-# 'image' = pixels of the sent image (UI-TARS-1.5), 'auto' = by model family.
+# 'image' = pixels of the sent image (UI-TARS-1.5), 'auto' = by GROUND_STYLE.
 GROUND_COORD = os.environ.get("GROUND_COORD", "auto").lower()
 if GROUND_COORD == "auto":
     GROUND_COORD = "image" if GROUND_IS_TARS else "norm1000"
