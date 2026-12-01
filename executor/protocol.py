@@ -8,7 +8,7 @@ from typing import Any
 V = 1
 
 # Skills this machine carries out (sent in `chao.ky_nang`).
-KY_NANG = ("nhap", "chon", "bam", "tick", "phim", "doc", "cho", "chup")
+KY_NANG = ("nhap", "chon", "bam", "tick", "phim", "doc", "cho", "chup", "mo_cua_so")
 # Once one of these has touched the software it is never repeated (§5.2).
 NOT_REPEATABLE = ("bam", "phim")
 # Skills that need `dich.mo_ta`.

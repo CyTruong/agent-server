@@ -1,0 +1,41 @@
+# Skill thử máy thực thi trên Notepad (AgentOffice → Skill → tạo mới → dán nội dung này).
+# Chỉ để kiểm tra đường đi AgentOffice → linux-agent → relay → ESP32 → PC. Không lưu tệp.
+# Trên PC: mở Notepad một tài liệu MỚI ("Untitled"), để nó ở trước; nội dung sẽ bị thay.
+# Đừng mở trang AgentOffice trên chính PC đó: máy sẽ (đúng) từ chối khi trình duyệt ở trước.
+#
+# Notepad Windows 11 đổi tên tab theo dòng đầu tiên sau khi gõ ("Xin chao - Notepad"), nên
+# sau thao tác nhập, tiêu đề không còn khớp cua_so nữa: chỉ để MỘT thao tác chạm Notepad.
+# Mục cua_so phải là tiêu đề đầy đủ (giao thức 4.3: mục < 12 ký tự phải khớp cả tiêu đề).
+ma: thu_notepad
+ten: Thử máy thực thi trên Notepad
+mo_ta: >-
+  Gõ một câu vào Notepad đang mở trên máy thực thi rồi đọc lại để kiểm tra.
+  Chỉ dùng để thử máy thực thi, không lưu tệp.
+khi_nao_dung:
+  - thử máy thực thi với notepad
+  - gõ thử vào notepad trên máy thực thi
+  - test notepad trên máy thực thi
+ghi_chu_cho_ai: noi_dung là ĐÚNG phần chữ cần gõ (thường nằm trong ngoặc kép), không bao giờ là cả câu yêu cầu.
+thong_tin:
+  - ten: noi_dung
+    nhan: Nội dung cần gõ
+    bat_buoc: true
+    goi_y: 'Một câu ngắn, một dòng, vd. "Xin chao tu AgentOffice"'
+    nhan_trong_loi: [nội dung]
+    phan: ca
+kich_ban:
+  - ma: go_notepad
+    ten: Gõ vào Notepad
+    cua_so: [Untitled - Notepad, Không có tiêu đề - Notepad]
+    tien_trinh: [notepad.exe]
+    thao_tac:
+      # Mô tả cả vùng soạn thảo (đo 2026-12-01: "đầu dòng đầu tiên" làm model chỉ vào
+      # thanh trạng thái "Ln 1, Col 1"). Máy tự đọc lại cả vùng soạn thảo sau khi gõ.
+      - nhap:
+          mo_ta: vùng soạn thảo văn bản của Notepad
+          gia_tri: "{noi_dung}"
+      - chup
+buoc:
+  - trich_tu_chat
+  - hoi_thieu
+  - thao_tac_may: {kich_ban: go_notepad}

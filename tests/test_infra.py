@@ -27,10 +27,14 @@ from typing_input import TYPE_MAX_BYTES, split_for_type
     "emoji 👍🏽 và 👨‍👩‍👧 " * 6,
 ])
 def test_chunks_reproduce_the_text(text):
+    """The device types each chunk key by key (sent as JSON: spaces kept). A chunk is
+    cut after a word, so a Vietnamese word's tone key stays with it."""
     chunks = split_for_type(text)
     assert "".join(chunks) == unicodedata.normalize("NFC", text)
     assert all(len(c.encode("utf-8")) <= TYPE_MAX_BYTES for c in chunks)
-    assert all(c == c.strip() for c in chunks[:-1])       # no space lost at an edge
+    words = unicodedata.normalize("NFC", text).split()
+    if all(len(w.encode("utf-8")) <= TYPE_MAX_BYTES for w in words):
+        assert all(c[-1].isspace() for c in chunks[:-1])   # cut only between words
 
 
 # --- relay: frames and sizes are kept per device ------------------------------------------

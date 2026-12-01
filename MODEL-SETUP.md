@@ -4,7 +4,8 @@ Máy thực thi dùng **một** model thị giác (mặc định `qwen3.5:9b`) c
 
 - **Định vị**: chỉ ra điểm click của phần tử theo `dich.mo_ta` (`grounding.ground`).
 - **Đọc chữ**: nhãn quanh điểm tìm được, giá trị trong ô, trạng thái ô tick, tiêu đề
-  cửa sổ (khi PC không có `uia title`), hộp thoại mới (`grounding.ask` / `read_region`).
+  cửa sổ, hộp thoại mới (`grounding.ask` / `read_region`). Máy thực thi không dùng UI
+  Automation: mọi thông tin về PC đến từ ảnh chụp.
 
 ## 1. Dùng chung model với AgentOffice (cấu hình hiện tại)
 
@@ -54,12 +55,20 @@ AgentOffice NÊN luôn gửi `nhan`.
 
 ## 3. Luồng định vị của một thao tác
 
+0. Model đọc cửa sổ ở trước trên ảnh: JSON `{tieu_de, ung_dung, bbox_2d}` (~2,4 s); phải
+   thuộc `cua_so_cho_phep`.
 1. Có `dich.goi_y` + `dich.nhan`: đọc vùng quanh `goi_y`; thấy nhãn → dùng luôn, bỏ qua
    bước định vị (~1 s thay vì ~3 s).
-2. Không thì `ground(mo_ta)` → điểm. Không có điểm → `khong_thay`, không đoán.
+2. Không thì `ground(mo_ta)` → điểm. Không có điểm, hoặc điểm ngoài khung cửa sổ → `khong_thay`.
 3. Có `nhan`: đọc lại vùng quanh điểm, phải thấy `nhan`.
-4. Sau thao tác: đọc chữ trong ô (`doc_lai`); nếu màn hình đổi ngoài chỗ vừa thao tác,
-   hoặc tiêu đề cửa sổ đổi, thì so ảnh trước/sau để liệt kê hộp thoại mới.
+4. Trước khi gõ: model gọi tên phần tử dưới dấu đỏ (~0,4 s); nút / nhãn / menu… → không gõ.
+5. Ngay trước mỗi lệnh chuột/phím: chụp lại; màn hình khác thì đọc lại cửa sổ.
+6. Sau thao tác: đọc chữ trong khung ô (dò viền bằng xử lý ảnh); màn hình đổi → đọc lại cửa
+   sổ, có cửa sổ mới ở trước thì đọc nội dung + nút của nó (hộp thoại).
+
+Đo 2026-12-01 với qwen3.5:9b: hỏi khung phần tử (`bbox_2d`) kém hơn hỏi điểm (6/10 so với
+10/10), và hỏi "có phải ô nhập không" (CO/KHONG) gần như luôn trả KHONG; vì vậy định vị vẫn
+hỏi điểm, khung ô tìm bằng xử lý ảnh, và kiểm "gõ được" hỏi **loại** phần tử.
 
 Log ghi `định vị: pt=(x,y) norm1000 gửi=WxH -> màn hình(sx,sy)` và `model đọc ảnh: N ký
 tự`; nội dung đọc được không bao giờ vào log. Để xem vùng đã đọc, bật tạm

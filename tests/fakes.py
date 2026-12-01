@@ -11,9 +11,29 @@ import grounding
 import llm
 from config import INPUT_TOOLS
 from executor import actions as actions_mod
+from executor import window as window_mod
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "docs" / "executor-protocol.schema.json"
 GROUND_PREFIX = grounding.GROUND_PROMPT.split("{")[0]
+
+
+def desktop(icons=(500, 560, 620, 965), running=(), hover=None, w=1280, h=720) -> bytes:
+    """A screenshot with a Windows taskbar along the bottom, icons at these x and the
+    'has windows' bar under the `running` ones; `hover` = the (screen x, y) the mouse
+    rests on: a preview card shows above that button."""
+    im = Image.new("RGB", (w, h), (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, int(h * 0.955), w, h], fill=(40, 40, 40))
+    for x in icons:
+        d.rectangle([x - 12, int(h * 0.955) + 6, x + 12, h - 9], fill=(200, 200, 200))
+    for x in running:
+        d.rectangle([x - 5, h - 4, x + 5, h - 2], fill=(200, 200, 200))
+    if hover and hover[1] >= h * 1.5 * 0.955:            # on the taskbar (1920x1080 screen)
+        cx = hover[0] / 1.5
+        d.rectangle([cx - 70, h * 0.955 - 110, cx + 70, h * 0.955 - 8], fill=(60, 60, 60))
+    out = io.BytesIO()
+    im.save(out, format="JPEG")
+    return out.getvalue()
 
 
 def jpeg(w=1280, h=720, dialog=False, shade=255) -> bytes:
@@ -29,14 +49,17 @@ class FakePC:
     """The relay + ESP32 + PC agent, as a Device sees them (a DeviceChannel)."""
     frame_sw, frame_sh = 1920, 1080
 
-    def __init__(self, device_id="pc-a", title="Tờ khai nhập khẩu"):
+    def __init__(self, device_id="pc-a"):
         self.device_id = device_id
-        self.title = title            # None: an old PC agent without "uia title"
         self.calls, self.ui = [], []
         self.dialog = False           # the screen shows a dialog
         self.fail = {}                # tool -> exception to raise
         self.on_input = None          # callback(tool, args) after an input
         self.clip_supported = True
+        self.frame_for = None         # callable(region) -> JPEG of a full screenshot
+        self.last_move = None         # where the mouse was last moved to
+        self.pasted = []              # text that reached the software
+        self.refuse = {}              # tool -> error the device answers with (ok=false)
         self._waiter = None
 
     def arm_frame(self, request_id=""):
@@ -57,13 +80,18 @@ class FakePC:
                 self._waiter.set_result(jpeg(max(16, region[2]), max(16, region[3])))
                 detail = f"aishot: region {region}"
             else:
-                self._waiter.set_result(jpeg(dialog=self.dialog))
+                self._waiter.set_result(self.frame_for(None) if self.frame_for
+                                        else jpeg(dialog=self.dialog))
                 detail = "aishot: 1280x720 JPEG"
-        elif tool == "uia" and args.get("query") == "title":
-            detail = f"TITLE {self.title}" if self.title is not None else "none"
+        elif tool == "move":
+            self.last_move = (args["x"], args["y"])
         elif tool == "clip_clear":
             detail = "clip cleared" if self.clip_supported else "lệnh lạ: clip"
-        elif tool in INPUT_TOOLS and self.on_input:
+        if tool in self.refuse:                     # the device answers ok=false
+            return {"ok": False, "error": self.refuse[tool]}
+        if tool == "type":                          # the device types it key by key
+            self.pasted.append(args["text"])
+        if tool in INPUT_TOOLS and self.on_input:
             self.on_input(tool, args)
         return {"ok": True, "result": {"detail": detail}}
 
@@ -71,7 +99,8 @@ class FakePC:
         return [c for c in self.calls if c[0] in INPUT_TOOLS]
 
     def typed(self):
-        return "".join(a["text"] for t, a in self.calls if t == "type")
+        """What the device typed into the software."""
+        return "".join(self.pasted)
 
 
 class FakeModels:
@@ -83,9 +112,16 @@ class FakeModels:
         self.options = []            # (model, num_ctx, think) of every call
         self.label = "Tên người nhập khẩu"
         self.field = ""
-        self.title = "Tờ khai nhập khẩu"
+        self.title = "Tờ khai nhập khẩu"   # the window in front, as read off the screen
+        self.app = ""
+        self.win_box = [0, 0, 1000, 1000]   # its box, 0..1000 of the image (Qwen-VL)
+        self.windows = []                  # (title, box) answered in turn before `title`
+        self.kind = "text_input"           # what is under the red cross
         self.ticks = []
-        self.dialogs = "[]"
+        self.dialog_body = '{"noi_dung": "", "nut": []}'
+        self.preview = "KHONG"
+        self.icon = "0"                    # the numbered taskbar icon picked
+        self.run_text = "notepad"          # what the Run box shows
         self.waits = []
         self.calls = []
 
@@ -93,6 +129,9 @@ class FakeModels:
         monkeypatch.setattr(llm, "chat", self.chat)
         monkeypatch.setattr(actions_mod, "SETTLE_DELAY", 0)
         monkeypatch.setattr(actions_mod, "WAIT_POLL", 0.01)
+        monkeypatch.setattr(actions_mod, "HOVER_S", 0)
+        monkeypatch.setattr(actions_mod, "RUN_DELAY", 0)
+        monkeypatch.setattr(actions_mod, "MO_APP", {"notepad.exe": "notepad"})
         monkeypatch.setattr(grounding, "SAVE_IMAGES", False)
         return self
 
@@ -108,16 +147,27 @@ class FakeModels:
             # Qwen-VL answers in 0..1000 of the image it was sent (1280x720 here).
             return {"message": {"content": '```json\n[{"point_2d": [%s, %s], "label": "x"}]\n```'
                                            % (x * 1000 / 1280, y * 1000 / 720)}}
-        if prompt.startswith(actions_mod.TITLE_PROMPT[:30]):
-            text = self.title
+        if prompt == window_mod.WINDOW_PROMPT:
+            title, box, *app = self.windows.pop(0) if self.windows else (self.title, self.win_box)
+            text = json.dumps({"tieu_de": title, "ung_dung": app[0] if app else self.app,
+                               "bbox_2d": box}, ensure_ascii=False)
+        elif prompt == actions_mod.RUN_READ_PROMPT:
+            text = self.run_text
+        elif prompt == actions_mod.KIND_PROMPT:
+            text = self.kind
         elif prompt.startswith(actions_mod.LABEL_PROMPT[:30]):
             text = self.label
-        elif "BÊN TRONG phần tử" in prompt:
+        elif "BÊN TRONG phần tử" in prompt or prompt in (actions_mod.FIELD_TEXT_PROMPT,
+                                                          actions_mod.DOC_TEXT_PROMPT):
             text = self.field
         elif "đang được chọn/đánh dấu" in prompt:
             text = self.ticks.pop(0) if self.ticks else "KHONG_RO"
-        elif prompt.startswith(actions_mod.DIALOG_PROMPT[:20]):
-            text = self.dialogs
+        elif prompt == window_mod.DIALOG_BODY_PROMPT:
+            text = self.dialog_body
+        elif prompt.startswith(actions_mod.ICON_PROMPT[:30]):
+            text = self.icon
+        elif prompt == actions_mod.PREVIEW_PROMPT:
+            text = self.preview.pop(0) if isinstance(self.preview, list) else self.preview
         elif prompt.startswith("Trên màn hình có thấy"):
             text = self.waits.pop(0) if self.waits else "KHONG"
         else:

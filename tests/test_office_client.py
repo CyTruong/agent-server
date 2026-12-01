@@ -97,13 +97,17 @@ def test_example_run_from_the_protocol(monkeypatch):
         for stt, (skill, dich, value) in enumerate(steps, 1):
             models.label = dich["nhan"]
             models.field = labels.get(dich["nhan"], "")
-            if stt == 3:      # pressing Ghi opens the dialog
-                pc.on_input = lambda tool, args: setattr(pc, "dialog", True)
-                models.dialogs = ('[{"tieu_de": "Thông báo", "noi_dung": "Ghi thành công", '
-                                  '"nut": ["OK"]}]')
-            if stt == 4:
-                pc.on_input = lambda tool, args: setattr(pc, "dialog", False)
-                models.dialogs = "[]"
+            if stt == 3:      # pressing Ghi opens the dialog: a small window in front
+                def dialog_opens(tool, args):
+                    pc.dialog = True
+                    models.title, models.win_box = "Thông báo", [250, 250, 750, 750]
+                pc.on_input = dialog_opens
+                models.dialog_body = '{"noi_dung": "Ghi thành công", "nut": ["OK"]}'
+            if stt == 4:      # OK closes it: the main window is back in front
+                def dialog_closes(tool, args):
+                    pc.dialog = False
+                    models.title, models.win_box = "Tờ khai nhập khẩu", [0, 0, 1000, 1000]
+                pc.on_input = dialog_closes
             msg = {"loai": "thao_tac", "v": 1, "id": f"op{stt}", "phien_id": "P", "stt": stt,
                    "tong": 4, "ky_nang": skill, "dich": dich}
             if value is not None:

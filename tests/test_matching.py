@@ -46,6 +46,38 @@ def test_window_allowed():
     assert window_allowed("Tờ khai nhập khẩu", []) is None
 
 
+def test_window_allowed_follows_protocol_4_3():
+    """Entries shorter than 12 characters must match the whole title; only longer
+    ones may be part of it."""
+    allowed = ["Thông báo", "Untitled - Notepad", "Lỗi"]
+    assert window_allowed("Thông báo cập nhật Windows", allowed) is None
+    assert window_allowed("Lỗi kết nối mạng - Zalo", allowed) is None
+    assert window_allowed("Thong bao", allowed) == "Thông báo"
+    assert window_allowed("Lỗi", allowed) == "Lỗi"
+    assert window_allowed("*Untitled - Notepad", allowed) == "Untitled - Notepad"
+    assert window_allowed("Office Agent Workspace - Brave", allowed) is None
+    assert window_allowed("Notepad", ["Untitled - Notepad"]) is None
+
+
+def test_field_box_finds_the_border_and_ignores_text():
+    import io
+
+    from PIL import Image, ImageDraw
+
+    from imaging import field_box
+    im = Image.new("RGB", (1280, 720), (240, 240, 240))
+    d = ImageDraw.Draw(im)
+    d.text((100, 352), "Mã số thuế", fill="black")                 # the label, outside
+    d.rectangle([300, 340, 900, 380], fill="white", outline=(120, 120, 120))
+    d.text((310, 352), "Cong ty TNHH Thuong mai An Phat", fill="black")   # typed text
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=85)
+    frame = buf.getvalue()
+    assert field_box(frame, 600, 360) == (301, 341, 899, 379)
+    assert field_box(frame, 315, 357) == (301, 341, 899, 379)   # on the text itself
+    assert field_box(frame, 130, 357) is None                   # the label has no box
+
+
 def test_value_in_keeps_accents():
     assert value_in("Hà Nội", "Hà Nam\nHà Nội")
     assert not value_in("Tâm", "Tám")

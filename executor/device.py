@@ -2,7 +2,8 @@
 
 Every input goes out exactly once. `touched` turns on BEFORE an input call is
 sent, because after a timeout the PC may still have carried it out; that flag
-is the protocol's `da_tac_dong`.
+is the protocol's `da_tac_dong`. Right before every call, `guard` (set by the
+action being carried out) may refuse it: the window in front is looked at again.
 """
 import asyncio
 
@@ -47,6 +48,7 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
         self.device_id = getattr(channel, "device_id", "")
         self.task_id = ""      # the action (thao_tac id) being worked on
         self.touched = False   # an input reached the software during this action
+        self.guard = None      # async (tool, args) run before each call; raises to refuse
         self.raw_frame = None
         self.img_w = self.img_h = self.scr_w = self.scr_h = 0
 
@@ -59,7 +61,9 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
 
     async def call(self, tool: str, args: dict) -> str:
         """One device call, never retried. Returns the PC's detail text; raises
-        DeviceError."""
+        DeviceError, or whatever the guard raises (nothing is sent then)."""
+        if self.guard is not None:
+            await self.guard(tool, args)
         if tool in INPUT_TOOLS:
             self.touched = True
         try:

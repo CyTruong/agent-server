@@ -60,13 +60,27 @@ def loosely_contains(expected: str, text: str) -> bool:
     return False
 
 
+WINDOW_SUBSTRING_MIN = 12   # protocol §4.3: shorter entries must match the whole title
+
+
 def window_allowed(title: str | None, allowed: list) -> str | None:
-    """The entry of `allowed` (substrings of window titles) that `title` shows,
-    or None."""
-    if not title:
+    """The entry of `allowed` that the window title `title` matches (protocol §4.3),
+    or None. Both are folded (accents, case, spaces). An entry matches when the
+    title equals it or is at least 85 % similar as a whole, or - for an entry of 12
+    characters or more - when the title contains it (a near spelling of a misread
+    letter allowed). So "Thông báo" matches only a dialog titled exactly that, not
+    "Thông báo cập nhật Windows"; "Tờ khai nhập khẩu" matches "Tờ khai nhập khẩu
+    - 1234"."""
+    have = _norm(title or "")
+    if not have:
         return None
     for entry in allowed or []:
-        if isinstance(entry, str) and entry.strip() and loosely_contains(entry, title):
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        want = _norm(entry)
+        if have == want or SequenceMatcher(None, want, have).ratio() >= _LOOSE_MIN:
+            return entry
+        if len(want) >= WINDOW_SUBSTRING_MIN and loosely_contains(entry, title):
             return entry
     return None
 

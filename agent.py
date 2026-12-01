@@ -42,9 +42,9 @@ def office_ssl() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=OFFICE_CA_FILE or None)
 
 
-async def check_models() -> bool:
+async def check_models() -> tuple:
     """Print which model runs where, and warn (without stopping) when an Ollama is
-    unreachable or lacks its model. True when both are fine."""
+    unreachable or lacks its model. (reading ok, pointing ok)."""
     import llm
 
     print(f"[agent] đọc chữ: {MODEL} @ {OLLAMA_HOST} (ctx {NUM_CTX})")
@@ -53,12 +53,16 @@ async def check_models() -> bool:
     else:
         print(f"[agent] định vị: {GROUND_MODEL} @ {GROUND_HOST} "
               f"(kiểu {GROUND_STYLE}, ctx {GROUND_NUM_CTX})")
-    problems = [await llm.check(OLLAMA_HOST, MODEL)]
-    if not GROUND_SHARED:
-        problems.append(await llm.check(GROUND_HOST, GROUND_MODEL))
-    for problem in filter(None, problems):
+    reading = await llm.check(OLLAMA_HOST, MODEL)
+    pointing = reading if GROUND_SHARED else await llm.check(GROUND_HOST, GROUND_MODEL)
+    for problem in dict.fromkeys(filter(None, (reading, pointing))):
         print(f"[agent] CẢNH BÁO: {problem}")
-    return not any(problems)
+    if pointing and not GROUND_SHARED and "không kết nối được" in pointing:
+        print(f"[agent] -> máy định vị {GROUND_HOST} không trả lời: Ollama ở đó có chạy không, "
+              "cổng có mở cho máy này không (firewall, ACL Tailscale)? Thao tác cần định vị "
+              "sẽ khong_thay cho tới khi nối được (hoặc để trống GROUND_HOST/GROUND_MODEL "
+              "để dùng chung model đọc chữ).")
+    return reading is None, pointing is None
 
 
 def sample_screen() -> tuple:
@@ -102,7 +106,11 @@ def cmd_check() -> None:
             self.raw_frame, self.scr_w, self.scr_h = frame, 1280, 720
 
     async def main():
-        ok = await check_models()
+        reading_ok, pointing_ok = await check_models()
+        ok = reading_ok and pointing_ok
+        if not pointing_ok:
+            print("[check] bỏ qua định vị thử: model định vị chưa sẵn sàng (xem CẢNH BÁO ở trên).")
+            raise SystemExit(1)
         frame, (x0, y0, x1, y1) = sample_screen()
         started = time.monotonic()
         point = await Probe(frame).ground("nút Ghi", keywords=["Ghi"])
@@ -112,9 +120,12 @@ def cmd_check() -> None:
                   f"({took:.1f} s, gồm cả nạp model nếu là lần đầu)")
         else:
             ok = False
-            print(f"[check] định vị thử: SAI, điểm {point}, nút Ghi ở {x0, y0, x1, y1} ({took:.1f} s)."
-                  " Điểm lệch theo tỉ lệ -> đổi GROUND_COORD (image <-> norm1000); None -> xem log "
-                  "và GROUND_MODEL / GROUND_STYLE.")
+            hint = ("model không trả điểm nào: xem log 'định vị:' ở trên, GROUND_MODEL và "
+                    "GROUND_STYLE (tars / qwen)" if point is None else
+                    "điểm lệch theo tỉ lệ (vd. luôn dồn về góc trên trái): đổi GROUND_COORD "
+                    "(image <-> norm1000)")
+            print(f"[check] định vị thử: SAI, điểm {point}, nút Ghi ở {x0, y0, x1, y1} "
+                  f"({took:.1f} s). Gợi ý: {hint}.")
         raise SystemExit(0 if ok else 1)
 
     asyncio.run(main())

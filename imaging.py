@@ -49,6 +49,163 @@ def changed_outside(a: bytes, b: bytes, keep: tuple | None = None) -> bool:
     return False
 
 
+LINE_LEVEL = 18     # grey difference from the field's background that counts as ink
+LINE_FILL = 0.9     # share of the field's height a left / right border must cover
+LINE_RUN = 48       # unbroken ink (px) through the point's column that makes a top / bottom border
+LINE_GAP = 2        # px of JPEG noise tolerated inside such a run
+
+
+def field_box(image: bytes, px: int, py: int, reach: tuple = (600, 200, 900, 400)):
+    """The box (x0, y0, x1, y1) of the field around (px, py) in image pixels, found
+    from its four border lines, or None. reach = how far to look (left, up, right,
+    down). Text inside the field does not stop it: a top / bottom border is a long
+    unbroken stretch through the point's column (glyphs have gaps between them), a
+    left / right border covers the field's whole height."""
+    try:
+        from PIL import Image
+        im = Image.open(BytesIO(image)).convert("L")
+    except Exception:  # noqa: BLE001
+        return None
+    w, h = im.size
+    if not (0 <= px < w and 0 <= py < h):
+        return None
+    pix = im.load()
+    patch = sorted(pix[x, y] for x in range(max(0, px - 7), min(w, px + 8))
+                   for y in range(max(0, py - 3), min(h, py + 4)))
+    bg = max(set(v // 8 for v in patch), key=[v // 8 for v in patch].count) * 8 + 4
+
+    def ink(v):
+        return abs(v - bg) > LINE_LEVEL
+
+    def reach_along(y, step):
+        x, gap = px, 0
+        while 0 <= x + step < w and gap <= LINE_GAP:
+            x += step
+            gap = 0 if ink(pix[x, y]) else gap + 1
+        return x - step * gap
+
+    def row_line(y):
+        return ink(pix[px, y]) and reach_along(y, 1) - reach_along(y, -1) >= LINE_RUN
+
+    left, up, right, down = reach
+    top = next((y for y in range(py - 1, max(-1, py - up - 1), -1) if row_line(y)), None)
+    bottom = next((y for y in range(py + 1, min(h, py + down + 1)) if row_line(y)), None)
+    y0 = top + 1 if top is not None else max(0, py - up)
+    y1 = bottom - 1 if bottom is not None else min(h - 1, py + down)
+    rows = range(y0 + 1, y1) if y1 - y0 > 2 else range(py, py + 1)
+
+    def col_line(x):
+        return sum(ink(pix[x, y]) for y in rows) >= LINE_FILL * len(rows)
+
+    lft = next((x for x in range(px - 1, max(-1, px - left - 1), -1) if col_line(x)), None)
+    rgt = next((x for x in range(px + 1, min(w, px + right + 1)) if col_line(x)), None)
+    if None in (top, bottom, lft, rgt):   # a field has all four; lines around a label do not
+        return None
+    x0, x1 = lft + 1, rgt - 1
+    if x1 - x0 < 8 or y1 - y0 < 6:
+        return None
+    return x0, y0, x1, y1
+
+
+def taskbar_buttons(image: bytes, top: float = 0.955, level: int = 28,
+                    width: tuple = (0.008, 0.03)) -> list:
+    """(x centre, running) of the buttons on a Windows taskbar along the bottom of a
+    screenshot, x in image pixels: runs of columns that differ from the bar's own
+    colour, as wide as an icon (a share of the image width). The search box and the
+    clock are wider or narrower and drop out. `running`: the small bar Windows draws
+    under the icon of a program that has windows. [] when unreadable."""
+    try:
+        from PIL import Image
+        im = Image.open(BytesIO(image)).convert("L")
+    except Exception:  # noqa: BLE001
+        return []
+    w, h = im.size
+    y0, y1 = int(h * top) + 3, h - 3
+    if y1 - y0 < 6:
+        return []
+    pix = im.load()
+    rows = range(y0, y1)
+    bar = sorted(pix[x, y] for x in range(0, w, 7) for y in rows)[len(rows) * w // 14]
+    busy = [sum(abs(pix[x, y] - bar) > level for y in rows) >= 3 for x in range(w)]
+    marks = range(int(h * 0.99), h)          # the running indicator sits below the icon
+
+    def running(cx):
+        return any(abs(pix[x, y] - bar) > level for x in range(max(0, int(cx) - 4),
+                                                                min(w, int(cx) + 5)) for y in marks)
+    out, start = [], None
+    lo, hi = width[0] * w, width[1] * w
+    for x, b in enumerate(busy + [False]):
+        if b and start is None:
+            start = x
+        elif not b and start is not None:
+            if lo <= x - start <= hi:
+                cx = (start + x - 1) / 2
+                out.append((cx, running(cx)))
+            start = None
+    return out
+
+
+def number_icons(image: bytes, xs: list, scale: int = 3):
+    """PNG of a taskbar strip enlarged `scale` times with a red number under each icon
+    at the given x (pixels of `image`), 1 first; None on failure."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        im = Image.open(BytesIO(image)).convert("RGB")
+        im = im.resize((im.width * scale, im.height * scale), Image.LANCZOS)
+        canvas = Image.new("RGB", (im.width, im.height + 20 * scale), "white")
+        canvas.paste(im, (0, 0))
+        d = ImageDraw.Draw(canvas)
+        try:
+            font = ImageFont.truetype("arialbd.ttf", 11 * scale)
+        except OSError:
+            font = ImageFont.load_default()
+        for i, x in enumerate(xs, 1):
+            d.text((x * scale - 4 * scale, im.height + 3 * scale), str(i), font=font, fill="red")
+        out = BytesIO()
+        canvas.save(out, format="PNG")
+        return out.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def changed_box(a: bytes, b: bytes, region: tuple, level: int = 30):
+    """Box (x0, y0, x1, y1), image pixels, of what differs between two screenshots of
+    the same size inside region (x0, y0, x1, y1); None when nothing does."""
+    try:
+        from PIL import Image, ImageChops
+        ia = Image.open(BytesIO(a)).convert("L")
+        ib = Image.open(BytesIO(b)).convert("L")
+        if ia.size != ib.size:
+            return None
+        x0, y0, x1, y1 = (int(round(v)) for v in region)
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(ia.width, x1), min(ia.height, y1)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        diff = ImageChops.difference(ia.crop((x0, y0, x1, y1)), ib.crop((x0, y0, x1, y1)))
+        box = diff.point(lambda v: 255 if v > level else 0).getbbox()
+        return (box[0] + x0, box[1] + y0, box[2] + x0, box[3] + y0) if box else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def mark_point(image: bytes, x: float, y: float):
+    """PNG of the image with a red cross at (x, y) (what the model is asked about),
+    or None."""
+    try:
+        from PIL import Image, ImageDraw
+        im = Image.open(BytesIO(image)).convert("RGB")
+        d = ImageDraw.Draw(im)
+        d.line([x - 14, y, x + 14, y], fill=(255, 0, 0), width=3)
+        d.line([x, y - 14, x, y + 14], fill=(255, 0, 0), width=3)
+        d.ellipse([x - 9, y - 9, x + 9, y + 9], outline=(255, 0, 0), width=2)
+        out = BytesIO()
+        im.save(out, format="PNG")
+        return out.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def image_size(image: bytes):
     """(width, height) of an encoded image, or None."""
     try:

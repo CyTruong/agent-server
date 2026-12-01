@@ -32,10 +32,33 @@ OFFICE_URL = os.environ.get("OFFICE_URL", "")
 OFFICE_CA_FILE = os.environ.get("OFFICE_CA_FILE", "")
 # Machine keys (khoa_may) of the paired devices. A secret: written 0600.
 EXECUTOR_KEYS = os.environ.get("EXECUTOR_KEYS", str(HERE / "executor_keys.json"))
-EXECUTOR_VERSION = "0.1.0"
+EXECUTOR_VERSION = "0.2.0"
 # `chao.nhom`: the machines of one linux-agent share its GPU, so AgentOffice runs one
 # run at a time per group. Default: this host's name (same for every paired device).
 EXECUTOR_GROUP = (os.environ.get("EXECUTOR_GROUP", "").strip() or socket.gethostname())[:128]
+
+
+def parse_apps(value: str) -> dict:
+    """MO_APP "notepad.exe=notepad; ECUS5VNACCS.exe=\"C:\\ECUS5\\ECUS5VNACCS.exe\"" ->
+    {"notepad.exe": "notepad", ...}: the .exe name (lower case) -> what is typed into
+    Windows' Run box (Win+R) to start it. Entries that are not "<name>.exe=<command>",
+    or whose command holds a line break or is over 200 characters, are dropped."""
+    out = {}
+    for part in (value or "").split(";"):
+        name, sep, command = part.partition("=")
+        name, command = name.strip().lower(), command.strip()
+        if (sep and name.endswith(".exe") and 0 < len(command) <= 200
+                and "\n" not in command and "\r" not in command):
+            out[name] = command
+    return out
+
+
+# mo_cua_so: programs this machine may START with Win+R when no window of them is open.
+# Set HERE, never sent by AgentOffice (it only names the .exe in tien_trinh): the Run
+# box runs any command, so what is typed comes from this list alone. Empty = never start.
+MO_APP = parse_apps(os.environ.get("MO_APP", "notepad.exe=notepad"))
+# Typing: the device types text key by key; how Vietnamese becomes keys (Telex / VNI /
+# none) is set on the DEVICE's web page ("Kiểu gõ"), not here.
 
 # --- models (Ollama) ------------------------------------------------------------
 # ONE vision model reads text (labels, values, window titles, dialogs) AND points

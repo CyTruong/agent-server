@@ -43,6 +43,7 @@ class Phien:
     tong: int
     cua_so_cho_phep: list
     nghi_giua_ms: int
+    tien_trinh: list = None   # the software's .exe names (mo_cua_so looks for them)
 
 
 class Session:
@@ -172,7 +173,9 @@ class Session:
             nghi = msg.get("nghi_giua_ms")
             self.phien = Phien(id=pid, ten=str(msg.get("ten") or "")[:120],
                                tong=int(msg.get("tong") or 0), cua_so_cho_phep=allowed,
-                               nghi_giua_ms=int(nghi) if isinstance(nghi, (int, float)) else 0)
+                               nghi_giua_ms=int(nghi) if isinstance(nghi, (int, float)) else 0,
+                               tien_trinh=[t for t in msg.get("tien_trinh") or []
+                                           if isinstance(t, str) and t.strip()])
             self.stopped, self.results = False, {}
             log(f"mở phiên {pid}: {self.phien.tong} thao tác, cửa sổ {allowed}")
             await self.device.status(pid, f"Phiên: {self.phien.ten}", 0, self.phien.tong)
@@ -260,7 +263,7 @@ class Session:
             await self.device.status(phien.id, f"Bước {op.stt}/{op.tong or phien.tong}: "
                                      f"{op.ky_nang} {op.mo_ta}"[:160], op.stt, op.tong or phien.tong)
             log(f"thao tác {op.ky_nang} bắt đầu")
-            outcome = await self.actions.run(op, phien.cua_so_cho_phep)
+            outcome = await self.actions.run(op, phien.cua_so_cho_phep, phien.tien_trinh)
         except asyncio.CancelledError:
             # Stopped (huy, the observer, ket_thuc_phien): the result is still owed.
             task = asyncio.current_task()

@@ -25,7 +25,7 @@ class StubActions:
         self.outcome = lambda op: Outcome(doc_lai="ok", do_tin_cay=0.9,
                                           frame_before=jpeg(), frame_after=jpeg())
 
-    async def run(self, op, allowed):
+    async def run(self, op, allowed, tien_trinh=None):
         self.d.begin(op.id)
         self.runs.append(op.id)
         self.d.touched = self.touch

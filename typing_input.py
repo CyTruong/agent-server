@@ -1,43 +1,62 @@
-"""Typing text of any length through the one-line device protocol.
+"""Typing text of any length: the DEVICE types it key by key (BLE HID keyboard).
 
-The PC agent types by clipboard paste (Unicode), but one command line holds at
-most 95 bytes, so the text is pasted in chunks that reproduce it exactly.
+Nothing goes through the PC clipboard. The device turns Vietnamese letters into the
+keys of the PC's input method (Unikey / EVKey) in the mode set on its web page (Telex
+or VNI; "ascii" = no input method, Vietnamese refused): see the firmware's
+components/ble_hid/src/vn_keys.c. The tone key of a Vietnamese word is typed at the END
+of the word, so a word is never cut between two `type` calls (unless one word alone
+is longer than a chunk).
 """
+import re
 import unicodedata
 
-# The firmware's command line holds 95 bytes including "type ", and truncates
-# silently beyond that.
-TYPE_MAX_BYTES = 90
+from screen import DeviceError
+
+# The device takes one chunk of at most 60 UTF-8 bytes per `type` call (AI_TYPE_MAX).
+TYPE_MAX_BYTES = 60
 _JOINERS = {"‍", "️"}
 
 
-def _can_split_before(text: str, i: int) -> bool:
-    """The PC agent trims each command, so a space at a chunk edge would be lost;
-    a combining mark or emoji joiner must stay with the character before it."""
-    before, after = text[i - 1], text[i]
-    return not (before.isspace() or after.isspace() or unicodedata.combining(after)
-                or before in _JOINERS or after in _JOINERS)
+class CannotType(DeviceError):
+    """The device refused the text: a character its typing mode cannot type
+    (Vietnamese with mode ascii, a symbol outside ASCII and Vietnamese)."""
+
+
+def _split_long_word(word: str, max_bytes: int) -> list[str]:
+    """A single word longer than a chunk, cut between characters (never before a
+    combining mark or emoji joiner)."""
+    out, cur = [], ""
+    for i, ch in enumerate(word):
+        stays = cur and (unicodedata.combining(ch) or ch in _JOINERS or cur[-1] in _JOINERS)
+        if cur and len((cur + ch).encode("utf-8")) > max_bytes and not stays:
+            out.append(cur)
+            cur = ""
+        cur += ch
+    if len(cur.encode("utf-8")) > max_bytes:
+        raise ValueError("không có điểm cắt an toàn")
+    return out + [cur]
 
 
 def split_for_type(text: str, max_bytes: int = TYPE_MAX_BYTES) -> list[str]:
-    """Cut text into chunks of at most max_bytes UTF-8 bytes that, pasted one after
-    another, reproduce it exactly. Raises ValueError if no safe cut exists."""
+    """Cut text (NFC) into chunks of at most max_bytes UTF-8 bytes at word boundaries
+    (a word keeps the spaces after it), which typed one after another reproduce it
+    exactly. Raises ValueError if no safe cut exists."""
     text = unicodedata.normalize("NFC", text)
-    chunks, start, used, last_ok = [], 0, 0, 0
-    i = 0
-    while i < len(text):
-        size = len(text[i].encode("utf-8"))
-        if i > start and _can_split_before(text, i):
-            last_ok = i
-        if used + size > max_bytes:
-            if last_ok <= start:
-                raise ValueError("không có điểm cắt an toàn")
-            chunks.append(text[start:last_ok])
-            start, used, i = last_ok, 0, last_ok
+    chunks, cur = [], ""
+    for token in re.findall(r"\S+\s*|\s+", text):
+        if len((cur + token).encode("utf-8")) <= max_bytes:
+            cur += token
             continue
-        used += size
-        i += 1
-    chunks.append(text[start:])
+        if cur:
+            chunks.append(cur)
+            cur = ""
+        if len(token.encode("utf-8")) <= max_bytes:
+            cur = token
+        else:
+            *full, cur = _split_long_word(token, max_bytes)
+            chunks += full
+    if cur or not chunks:
+        chunks.append(cur)
     return chunks
 
 
@@ -45,8 +64,14 @@ class InputMixin:
     """Needs self.call(tool, args) (one device call, never retried)."""
 
     async def type_text(self, text: str) -> None:
-        """Paste a single line of text at the focus. Stops at the first failing
-        chunk (DeviceError): the caller must not press Enter on half a value."""
+        """Type a single line of text at the focus, key by key on the device. Stops
+        at the first failing call: the caller must not press Enter on half a value."""
         for chunk in split_for_type(text):
-            if chunk:
+            if not chunk:
+                continue
+            try:
                 await self.call("type", {"text": chunk})
+            except DeviceError as e:
+                if "cannot type" in str(e):
+                    raise CannotType(str(e)) from None
+                raise

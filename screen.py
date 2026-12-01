@@ -1,5 +1,5 @@
-"""Screen capture through the relay: full screenshots, native-resolution regions
-and the title of the window in front.
+"""Screen capture through the relay: full screenshots and native-resolution regions.
+Everything the executor knows about the PC comes from these images.
 
 A screenshot is a `device_call screenshot`; the image itself comes back as a
 separate `frame` message (armed BEFORE the call, since the frame can arrive
@@ -25,7 +25,6 @@ class ScreenMixin:
     raw_frame: bytes | None = None
     img_w = img_h = 0   # size of the last screenshot (a scaled JPEG)
     scr_w = scr_h = 0   # real screen size the PC reported with it
-    _native_title = None   # None = not tried yet, False = the PC agent cannot
 
     async def screenshot(self) -> bytes:
         """A fresh full screenshot (JPEG). Has no side effect, so it is retried.
@@ -91,25 +90,3 @@ class ScreenMixin:
         scale = size[0] / (self.relay.frame_sw or size[0])
         crop = crop_image(image, (x * scale, y * scale, (x + w) * scale, (y + h) * scale))
         return crop, False
-
-    async def foreground_title(self) -> str | None:
-        """Title of the window in front as the PC reports it ("uia title"), or None
-        when the PC agent does not support it (then the caller reads the screen)."""
-        if self._native_title is False:
-            return None
-        try:
-            res = await self.relay.call_device("uia", {"query": "title"}, self.task_id,
-                                               timeout=DEVICE_TIMEOUT)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            log(f"uia title lỗi: {e}")
-            return None
-        detail = ((res.get("result") or {}).get("detail", "") or "") if res.get("ok") else ""
-        if detail.startswith("TITLE"):
-            self._native_title = True
-            return detail[len("TITLE"):].strip()
-        if self._native_title is None:
-            log("PC agent chưa hỗ trợ 'uia title' -> đọc tiêu đề cửa sổ bằng model")
-        self._native_title = False
-        return None

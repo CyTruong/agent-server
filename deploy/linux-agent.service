@@ -1,0 +1,38 @@
+# linux-agent (AgentOffice executor) as a systemd USER service: no sudo needed.
+# Paths assume the server layout: code in ~/cy/llm/agent-server, venv in ~/cy/llm/venv.
+#
+# Install (as the user that owns the code; `loginctl enable-linger` must be on so it
+# runs without anyone logged in - check: loginctl show-user $USER -p Linger):
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/linux-agent.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now linux-agent
+# Logs:      journalctl --user -u linux-agent -f
+# After a git pull / .env change:  systemctl --user restart linux-agent
+
+[Unit]
+Description=linux-agent - AgentOffice executor (relay -> ESP32 -> PC)
+After=network-online.target
+Wants=network-online.target
+# AgentOffice (Docker) and the relay may come up later: the agent reconnects to both on
+# its own, so do not give up after a few quick restarts.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/cy/llm/agent-server
+ExecStart=%h/cy/llm/venv/bin/python agent.py run
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONIOENCODING=utf-8
+# Keys (executor_keys.json), cache and debug images hold business data: owner-only files.
+UMask=0077
+NoNewPrivileges=true
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

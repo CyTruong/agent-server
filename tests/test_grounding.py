@@ -182,3 +182,27 @@ def test_check_command_points_on_the_sample_screen(monkeypatch, capsys):
         agent.main(["check"])
     assert end.value.code == 0
     assert "định vị thử: OK" in capsys.readouterr().out
+
+
+def test_check_command_stops_early_when_the_gpu_machine_is_unreachable(monkeypatch, capsys):
+    """No 90 s pointing timeout and no misleading GROUND_COORD hint: it says why."""
+    import agent
+    import llm
+    calls = []
+
+    async def chat(**kw):
+        calls.append(kw)
+        return {"message": {"content": ""}}
+
+    async def check(host, model, timeout=5.0):
+        return f"không kết nối được Ollama {host}: TimeoutError: " if "10.0.0.5" in host else None
+    monkeypatch.setattr(llm, "chat", chat)
+    monkeypatch.setattr(llm, "check", check)
+    monkeypatch.setattr(agent, "GROUND_SHARED", False)
+    monkeypatch.setattr(agent, "GROUND_HOST", "http://10.0.0.5:11434")
+    with pytest.raises(SystemExit) as end:
+        agent.main(["check"])
+    out = capsys.readouterr().out
+    assert end.value.code == 1 and calls == []
+    assert "ACL Tailscale" in out and "bỏ qua định vị thử" in out
+    assert "GROUND_COORD" not in out
