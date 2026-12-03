@@ -196,14 +196,14 @@ def def_validator(name):
 
 def assert_valid(validator, msg):
     errors = sorted(validator.iter_errors(msg), key=lambda e: e.path)
-    assert not errors, f"{msg.get('loai')}: {[e.message for e in errors][:3]}"
+    assert not errors, f"{msg.get('type')}: {[e.message for e in errors][:3]}"
 
 
-def op(ky_nang="nhap", **kw):
-    msg = {"loai": "thao_tac", "v": 1, "id": kw.pop("id", "op1"), "phien_id": kw.pop("phien_id", "P"),
-           "stt": 1, "tong": 1, "ky_nang": ky_nang,
-           "dich": kw.pop("dich", {"mo_ta": "ô nhập Tên người nhập khẩu",
-                                   "nhan": "Tên người nhập khẩu"})}
+def op(skill="type", **kw):
+    msg = {"type": "operation", "v": 2, "id": kw.pop("id", "op1"), "session_id": kw.pop("session_id", "P"),
+           "seq": 1, "total": 1, "skill": skill, "timeout_s": 30, "capture": "before_after",
+           "target": kw.pop("target", {"description": "ô nhập Tên người nhập khẩu",
+                                   "label": "Tên người nhập khẩu"})}
     msg.update(kw)
     return msg
 

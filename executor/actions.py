@@ -2,11 +2,12 @@
 
 The executor knows the PC only through screenshots read by the vision model (no UI
 Automation). Every action that touches the software runs the same way:
-  1. options are checked before anything is touched (khong_ho_tro / khong_lam_duoc);
+  1. options are checked before anything is touched (unsupported / failed);
   2. a fresh screenshot; the model names the window in front and its box, which must
-     be one the session allows (else cua_so_sai and nothing is touched);
-  3. the element is located: the hinted point (`goi_y`) if its label reads back,
-     else the pointing model; with a label (`nhan`) the spot is read back and must show it;
+     be one the session allows (else wrong_window and nothing is touched);
+  3. the element is located: the hinted point (`target.hint`) if its label reads back,
+     else the pointing model; with a label (`target.label`) the spot is read back and
+     must show it;
      before typing, the spot must look like a place where text goes (not a button,
      a label, a menu...);
   4. RIGHT BEFORE EVERY mouse / keyboard input (the guard): the window in front is
@@ -43,7 +44,7 @@ from regions import around
 from screen import DeviceError
 from typing_input import CannotType, split_for_type
 
-from .protocol import BANG_MA, KY_NANG, NEEDS_TARGET, ThaoTac, loi
+from .protocol import ENCODINGS, JAPANESE, NEEDS_TARGET, SKILLS, Operation, error
 from .window import (
     DIALOG_BODY_PROMPT,
     TASKBAR_TOP,
@@ -56,21 +57,21 @@ from .window import (
 
 SETTLE_SHOTS = 4        # screenshots at most while waiting for the screen to settle
 SETTLE_DELAY = 0.4      # seconds between them
-WAIT_POLL = 1.0         # `cho`: seconds between looks
-LIST_SCROLLS = 4        # `chon`: wheel steps down the open list before giving up
+WAIT_POLL = 1.0         # `wait`: seconds between looks
+LIST_SCROLLS = 4        # `select`: wheel steps down the open list before giving up
 FINAL_SHOT_TIMEOUT = 15.0
 GUARD_MAX_AGE = 3.0     # seconds a look at the window in front stays good for an input
 GUARDED_TOOLS = INPUT_TOOLS | {"move"}
 POINT_TOOLS = ("click", "move")
 WINDOW_MARGIN = 0.02    # share of the screen a click may sit outside the model's window box
-READ_MAX = 2000         # characters of doc_lai (a multi-line editing area)
-TASKBAR_TRAY = 0.85     # mo_cua_so: right of this share of the width is the system tray
-HOVER_S = 1.2           # mo_cua_so: time for the taskbar preview to show
-MAX_HOVERS = 5          # mo_cua_so: taskbar buttons hovered at most (~2.5 s each)
-MAX_HOVERS_UNSURE = 4   # mo_cua_so: ... when the model did not find the program's icon
+READ_MAX = 2000         # characters of read_back (a multi-line editing area)
+TASKBAR_TRAY = 0.85     # open_window: right of this share of the width is the system tray
+HOVER_S = 1.2           # open_window: time for the taskbar preview to show
+MAX_HOVERS = 5          # open_window: taskbar buttons hovered at most (~2.5 s each)
+MAX_HOVERS_UNSURE = 4   # open_window: ... when the model did not find the program's icon
 RUN_TITLES = ["Run", "Chạy"]   # Windows' Run box (Win+R), English / Vietnamese
-RUN_LOOKS, RUN_DELAY = 4, 0.6  # mo_cua_so: looks for the Run box after Win+R, seconds apart
-MO_CUA_SO_WAIT = 20     # mo_cua_so: default cho_s
+RUN_LOOKS, RUN_DELAY = 4, 0.6  # open_window: looks for the Run box after Win+R, seconds apart
+OPEN_WINDOW_WAIT = 20   # open_window: default options.wait_s
 
 KEY_NAMES = frozenset({"enter", "tab", "esc", "escape", "backspace", "delete", "del", "space",
                        "up", "down", "left", "right", "home", "end"})
@@ -103,7 +104,7 @@ PREVIEW_PROMPT = ("Ảnh là ô xem trước (thumbnail) của cửa sổ, hiệ
                   "trả về: KHONG")
 ICON_PROMPT = ("Đây là các biểu tượng trên thanh tác vụ Windows, mỗi biểu tượng có số đỏ bên dưới. "
                "Biểu tượng nào là ứng dụng '{what}'? Trả lời CHỈ một số; không có thì trả lời 0.")
-PREVIEW_W, PREVIEW_H = 0.13, 0.17   # mo_cua_so: crop read for a preview card (share of screen)
+PREVIEW_W, PREVIEW_H = 0.13, 0.17   # open_window: crop read for a preview card (share of screen)
 RUN_READ_PROMPT = ("Ảnh là hộp thoại Run (Chạy) của Windows. Chép NGUYÊN VĂN chữ đang có trong ô "
                    "nhập Open (Mở), không thêm gì, không giải thích. Ô trống thì trả về đúng: "
                    f"{EMPTY_MARK}")
@@ -132,25 +133,25 @@ def wait_prompt(mo_ta: str, nhan: str) -> str:
 class ActionStop(Exception):
     """Ends an action early with a protocol status."""
 
-    def __init__(self, trang_thai: str, ma: str, mo_ta: str):
-        super().__init__(mo_ta)
-        self.trang_thai, self.ma, self.mo_ta = trang_thai, ma, mo_ta
+    def __init__(self, status: str, code: str, text: str):
+        super().__init__(text)
+        self.status, self.code, self.text = status, code, text
 
 
 @dataclass
 class Outcome:
-    trang_thai: str = "ok"
-    doc_lai: Any = None
-    do_tin_cay: float | None = None
-    toa_do: dict | None = None
-    cua_so: str | None = None
-    hop_thoai: list = field(default_factory=list)
-    loi: dict | None = None
+    status: str = "ok"
+    read_back: Any = None
+    confidence: float | None = None
+    point: dict | None = None
+    window: str | None = None
+    dialogs: list = field(default_factory=list)
+    error: dict | None = None
     frame_before: bytes | None = None
     frame_after: bytes | None = None
 
-    def fail(self, trang_thai: str, ma: str, mo_ta: str) -> "Outcome":
-        self.trang_thai, self.loi = trang_thai, loi(ma, mo_ta)
+    def fail(self, status: str, code: str, text: str) -> "Outcome":
+        self.status, self.error = status, error(code, text)
         return self
 
 
@@ -165,7 +166,7 @@ class Seen:
 
 
 def parse_combo(combo) -> tuple | None:
-    """(tool, args) for a `phim` value, or None when it is not allowed/known.
+    """(tool, args) for a `key` value, or None when it is not allowed/known.
     The Windows key and ctrl+alt+del are refused."""
     if not isinstance(combo, str):
         return None
@@ -244,115 +245,124 @@ class Actions:
         self._out: Outcome | None = None
         self._kind: str | None = None
 
-    async def run(self, op: ThaoTac, allowed: list, tien_trinh: list | None = None) -> Outcome:
-        """Carry out one action within op.het_han_s. Never raises except on
-        cancellation (the session then reports da_dung)."""
+    async def run(self, op: Operation, allowed: list, processes: list | None = None) -> Outcome:
+        """Carry out one operation within op.timeout_s. Never raises except on
+        cancellation (the session then reports `stopped`)."""
         out = Outcome()
         self.d.begin(op.id)
         self._allowed, self._seen, self._out, self._kind = list(allowed or []), None, out, None
-        self._tien_trinh = list(tien_trinh or [])
-        self.d.guard = None if op.ky_nang == "mo_cua_so" else self._guard
+        self._processes = list(processes or [])
+        self.d.guard = None if op.skill == "open_window" else self._guard
         try:
-            await asyncio.wait_for(self._run(op, allowed, out), op.het_han_s)
+            await asyncio.wait_for(self._run(op, allowed, out), op.timeout_s)
         except asyncio.TimeoutError:
-            out.fail("het_gio", "het_gio", f"quá {op.het_han_s:g} s")
+            out.fail("timeout", "timeout", f"over {op.timeout_s:g} s")
         except ActionStop as stop:
-            out.fail(stop.trang_thai, stop.ma, stop.mo_ta)
+            out.fail(stop.status, stop.code, stop.text)
         except CannotType as e:
             # The device's typing mode cannot type this text (set on its web page:
             # Telex / VNI / ASCII). It refused the whole chunk: nothing of it typed.
-            out.fail("khong_ho_tro", "bang_ma",
-                     f"thiết bị không gõ được giá trị này với kiểu gõ đang đặt ({e})"[:300])
+            out.fail("failed", "value",
+                     f"the device cannot type this value in its typing mode ({e})"[:300])
         except DeviceError as e:
-            out.fail("loi_thiet_bi", "loi_thiet_bi", str(e))
+            out.fail("device_error", "device_error", str(e))
         finally:
             self.d.guard = None
-        if out.trang_thai != "ok" and self.d.touched and op.chup != "khong" \
+        if out.status != "ok" and self.d.touched and op.capture != "none" \
                 and out.frame_after is None:
             # Something reached the software before it went wrong: show the result.
             try:
                 out.frame_after = await asyncio.wait_for(self.d.screenshot(), FINAL_SHOT_TIMEOUT)
             except (asyncio.TimeoutError, DeviceError):
                 pass
-        if op.chup == "khong":
+        if op.capture == "none":
             out.frame_before = out.frame_after = None
         return out
 
     # --- the common frame ------------------------------------------------------
 
-    def _check(self, op: ThaoTac) -> None:
+    def _check(self, op: Operation) -> None:
         """Refuse what cannot be done BEFORE anything is touched."""
-        k, value, opt = op.ky_nang, op.gia_tri, op.tuy_chon
-        if k not in KY_NANG:
-            raise ActionStop("khong_ho_tro", "ky_nang", f"kỹ năng '{k}' không hỗ trợ")
-        if k in NEEDS_TARGET and not op.mo_ta:
-            raise ActionStop("khong_lam_duoc", "thieu_dich", "thiếu dich.mo_ta")
-        if k in ("nhap", "chon"):
-            if not isinstance(value, str) or (k == "chon" and not value.strip()):
-                raise ActionStop("khong_lam_duoc", "gia_tri", "gia_tri phải là chuỗi")
+        k, value, opt = op.skill, op.value, op.options
+        if k not in SKILLS:
+            raise ActionStop("unsupported", "skill", f"skill '{k}' is not supported")
+        if k in NEEDS_TARGET and not op.description:
+            raise ActionStop("failed", "missing_target", "target.description is missing")
+        if k in ("type", "select"):
+            if not isinstance(value, str) or (k == "select" and not value.strip()):
+                raise ActionStop("failed", "value", "value must be a string")
             if "\n" in value or "\r" in value:
-                raise ActionStop("khong_lam_duoc", "nhieu_dong",
-                                 "giá trị nhiều dòng chưa hỗ trợ (Enter có thể bấm nút mặc định)")
-            if opt.get("bang_ma", "unicode") not in BANG_MA:
-                raise ActionStop("khong_ho_tro", "bang_ma",
-                                 f"bảng mã '{opt.get('bang_ma')}' không hỗ trợ (chỉ unicode)")
+                raise ActionStop("failed", "multiline",
+                                 "multi-line values are not supported (Enter may press the "
+                                 "default button)")
+            if opt.get("encoding", "unicode") not in ENCODINGS:
+                raise ActionStop("unsupported", "encoding",
+                                 f"encoding '{opt.get('encoding')}' is not supported (unicode only)")
+            jp = JAPANESE.search(value)
+            if jp:
+                # Japanese needs the PC's Japanese IME (or a paste): not done yet.
+                raise ActionStop("failed", "value",
+                                 f"this machine cannot type Japanese yet: '{jp.group()}' "
+                                 f"(U+{ord(jp.group()):04X})")
             try:
                 split_for_type(value)
             except ValueError as e:
-                raise ActionStop("khong_lam_duoc", "gia_tri", str(e)) from None
-        if k == "nhap" and opt.get("sau_khi_nhap", "khong") not in ("khong", "tab", "enter"):
-            raise ActionStop("khong_lam_duoc", "tuy_chon", "sau_khi_nhap phải là khong/tab/enter")
-        if k == "chon" and opt.get("cach_chon", "mo_danh_sach") not in ("mo_danh_sach", "go_chu"):
-            raise ActionStop("khong_lam_duoc", "tuy_chon", "cach_chon phải là mo_danh_sach/go_chu")
-        if k == "tick" and not isinstance(value, bool):
-            raise ActionStop("khong_lam_duoc", "gia_tri", "gia_tri của tick phải là true/false")
-        if k == "bam":
-            kieu = opt.get("kieu_bam", "don")
-            if kieu == "doi":
-                raise ActionStop("khong_ho_tro", "kieu_bam",
-                                 "bấm đúp chưa hỗ trợ (hai lệnh qua relay quá chậm để thành double-click)")
-            if kieu not in ("don", "phai"):
-                raise ActionStop("khong_lam_duoc", "tuy_chon", "kieu_bam phải là don/doi/phai")
-        if k == "phim" and parse_combo(value) is None:
-            raise ActionStop("khong_ho_tro", "phim", f"tổ hợp phím '{value}' không hỗ trợ hoặc bị cấm")
+                raise ActionStop("failed", "value", str(e)) from None
+        if k == "type" and opt.get("after_typing", "none") not in ("none", "tab", "enter"):
+            raise ActionStop("failed", "options", "after_typing must be none/tab/enter")
+        if k == "select" and opt.get("select_by", "open_list") not in ("open_list", "type_text"):
+            raise ActionStop("failed", "options", "select_by must be open_list/type_text")
+        if k == "check" and not isinstance(value, bool):
+            raise ActionStop("failed", "value", "the value of check must be true/false")
+        if k == "click":
+            how = opt.get("click", "single")
+            if how == "double":
+                raise ActionStop("unsupported", "click",
+                                 "double click is not supported (two commands through the relay "
+                                 "are too slow to make a double click)")
+            if how not in ("single", "right"):
+                raise ActionStop("failed", "options", "click must be single/double/right")
+        if k == "key" and parse_combo(value) is None:
+            raise ActionStop("unsupported", "key", f"key combination '{value}' is not supported "
+                             "or not allowed")
 
-    async def _run(self, op: ThaoTac, allowed: list, out: Outcome) -> None:
+    async def _run(self, op: Operation, allowed: list, out: Outcome) -> None:
         self._check(op)
         d = self.d
-        if op.ky_nang == "chup":
+        if op.skill == "screenshot":
             out.frame_after = await d.screenshot()
             win = await self._window(out.frame_after)
-            out.cua_so = win.match(allowed)[1] if win else None
+            out.window = win.match(allowed)[1] if win else None
             return
-        if op.ky_nang == "mo_cua_so":
-            await self._mo_cua_so(op, out)
+        if op.skill == "open_window":
+            await self._open_window(op, out)
             return
         before = await d.screenshot()
-        if op.chup == "truoc_sau":
+        if op.capture == "before_after":
             out.frame_before = before
         win = await self._window(before)
         self._accept(win, before, "")
-        acted = await getattr(self, "_" + op.ky_nang)(op, out)
+        acted = await getattr(self, "_skill_" + op.skill)(op, out)
         after = d.raw_frame
-        if op.chup != "khong":
+        if op.capture != "none":
             out.frame_after = after
         if acted and after is not None:
             # Only the screenshots tell what happened. Unchanged outside the spot the
             # action itself changes -> same window, no new dialog, no model call.
             if changed_outside(before, after, self._expected_change(op, out)):
                 win_after = await self._window(after)
-                out.cua_so = win_after.match(allowed)[1] if win_after else None
+                out.window = win_after.match(allowed)[1] if win_after else None
                 if win_after and is_new_dialog(win, win_after, d.scr_w * d.scr_h):
-                    out.hop_thoai = [await self._dialog(win_after)]
+                    out.dialogs = [await self._dialog(win_after)]
 
-    def _expected_change(self, op: ThaoTac, out: Outcome) -> tuple | None:
+    def _expected_change(self, op: Operation, out: Outcome) -> tuple | None:
         """Where the action itself changes the screen, as 0..1 fractions: only the
-        text typed into the field (nhap without Tab/Enter). Any other change is
+        text typed into the field (`type` without Tab/Enter). Any other change is
         looked at."""
-        if op.ky_nang != "nhap" or op.tuy_chon.get("sau_khi_nhap", "khong") != "khong" \
-                or not out.toa_do or not self.d.scr_w:
+        if op.skill != "type" or op.options.get("after_typing", "none") != "none" \
+                or not out.point or not self.d.scr_w:
             return None
-        x, y, w, h = self._box(out.toa_do["x"], out.toa_do["y"], 450, 22, 450, 22)
+        x, y, w, h = self._box(out.point["x"], out.point["y"], 450, 22, 450, 22)
         return self._fractions(x, y, w, h)
 
     def _fractions(self, x: int, y: int, w: int, h: int) -> tuple:
@@ -372,11 +382,11 @@ class Actions:
         """The window in front must be an allowed one; it becomes the last look."""
         entry, name = win.match(self._allowed) if win else (None, None)
         if self._out is not None:
-            self._out.cua_so = name
+            self._out.window = name
         if not entry:
-            raise ActionStop("cua_so_sai", "cua_so_sai",
-                             f"cửa sổ ở trước{when} là '{(name or '?')[:80]}', không thuộc "
-                             "cua_so_cho_phep")
+            raise ActionStop("wrong_window", "wrong_window",
+                             f"the window in front{when} is '{(name or '?')[:80]}', not one of "
+                             "allowed_windows")
         self._seen = Seen(frame, win, time.monotonic())
 
     async def _guard(self, tool: str, args: dict) -> None:
@@ -388,23 +398,23 @@ class Actions:
             return
         seen = self._seen
         if seen is None:
-            raise ActionStop("cua_so_sai", "cua_so_sai", "chưa kiểm tra cửa sổ ở trước")
+            raise ActionStop("wrong_window", "wrong_window", "the window in front was not checked")
         now = time.monotonic()
         # A mouse input always gets a new look: a window can come to the front at any
         # moment of the seconds spent locating. Keys right after a look reuse it.
         if tool in POINT_TOOLS or seen.stale or now - seen.at > GUARD_MAX_AGE:
             frame = await self.d.screenshot()
             if changed_outside(seen.frame, frame, seen.keep):
-                self._accept(await self._window(frame), frame, f" (ngay trước lệnh {tool})")
+                self._accept(await self._window(frame), frame, f" (right before the {tool})")
                 seen = self._seen
             else:
                 seen.frame, seen.at, seen.stale = frame, now, False
         if tool in POINT_TOOLS:
             x, y = args.get("x", -1), args.get("y", -1)
             if not seen.window.contains(x, y, self._margin()):
-                raise ActionStop("khong_thay", "ngoai_cua_so",
-                                 f"điểm ({x},{y}) nằm ngoài cửa sổ '{seen.window.title[:60]}'"
-                                 if seen.window.box else "không xác định được khung cửa sổ")
+                raise ActionStop("not_found", "outside_window",
+                                 f"point ({x},{y}) is outside the window '{seen.window.title[:60]}'"
+                                 if seen.window.box else "the window's box is unknown")
         if tool == "click":
             seen.stale = True
             seen.keep = self._fractions(*self._box(args["x"], args["y"], 500, 120, 1200, 240))
@@ -437,10 +447,10 @@ class Actions:
         self._kind = kind
         log(f"loại phần tử ở điểm định bấm: {kind or '?'}")
         if not kind or kind in NOT_TYPEABLE:
-            raise ActionStop("khong_thay", "khong_phai_o_nhap",
-                             f"chỗ tìm được trông như '{kind or '?'}', không phải ô nhập chữ")
+            raise ActionStop("not_found", "not_an_input",
+                             f"the spot found looks like '{kind or '?'}', not a text input")
 
-    async def _read_field(self, op: ThaoTac, sx: int, sy: int) -> str | None:
+    async def _read_field(self, op: Operation, sx: int, sy: int) -> str | None:
         """The text inside the field at (sx, sy), read inside the field's own box: its
         border lines found on the latest screenshot. A large editing area without
         borders (Windows 11 Notepad) is read from the point to the right and down;
@@ -465,7 +475,7 @@ class Actions:
                                        DOC_TEXT_PROMPT, "field")
         else:
             text = await d.read_region(self._box(sx, sy, 450, 22, 450, 22),
-                                       field_prompt(op.mo_ta), "field")
+                                       field_prompt(op.description), "field")
         if text is None:
             return None
         text = text.strip()
@@ -478,32 +488,36 @@ class Actions:
                                         DIALOG_BODY_PROMPT, "dialog")
         return parse_dialog(text, win.title)
 
-    async def _locate(self, op: ThaoTac, out: Outcome) -> tuple:
-        """(x, y, verified) in screen pixels. Raises ActionStop khong_thay."""
-        nhan, hint = op.nhan, op.goi_y()
-        if hint and nhan:
-            if loosely_contains(nhan, await self._read_label(*hint)):
-                log(f"goi_y {hint} khớp nhãn -> không cần định vị lại")
-                out.toa_do = {"x": hint[0], "y": hint[1]}
+    async def _locate(self, op: Operation, out: Outcome) -> tuple:
+        """(x, y, verified) in screen pixels. Raises ActionStop not_found.
+        The description (English when the server wrote it) is what the pointing model
+        looks for; the label (the software's own text, any language) is what the spot
+        must then read back."""
+        label, hint = op.label, op.hint()
+        if hint and label:
+            if loosely_contains(label, await self._read_label(*hint)):
+                log(f"hint {hint} khớp nhãn -> không cần định vị lại")
+                out.point = {"x": hint[0], "y": hint[1]}
                 return hint[0], hint[1], True
-        point = await self.d.ground(op.mo_ta, keywords=[nhan] if nhan else None,
-                                    window=op.dich.get("cua_so") or None)
+        point = await self.d.ground(op.description, keywords=[label] if label else None,
+                                    window=op.window or None)
         if not point:
-            raise ActionStop("khong_thay", "khong_thay", f"không tìm thấy '{op.mo_ta}'")
+            raise ActionStop("not_found", "not_found", f"'{op.description}' not found")
         seen = self._seen
         if seen is not None and seen.window.box and not seen.window.contains(*point, self._margin()):
-            raise ActionStop("khong_thay", "ngoai_cua_so",
-                             f"chỗ tìm được ({point[0]},{point[1]}) nằm ngoài cửa sổ "
+            raise ActionStop("not_found", "outside_window",
+                             f"the spot found ({point[0]},{point[1]}) is outside the window "
                              f"'{seen.window.title[:60]}'")
         verified = False
-        if nhan:
+        if label:
             seen_text = await self._read_label(*point)
-            if not loosely_contains(nhan, seen_text):
+            if not loosely_contains(label, seen_text):
                 shown = " / ".join(line.strip() for line in (seen_text or "").splitlines()[:2])
-                raise ActionStop("khong_thay", "nhan_khong_khop",
-                                 f"chỗ tìm được ghi '{shown[:80] or '?'}', không có nhãn '{nhan}'")
+                raise ActionStop("not_found", "label_mismatch",
+                                 f"the spot found reads '{shown[:80] or '?'}', not the label "
+                                 f"'{label}'")
             verified = True
-        out.toa_do = {"x": point[0], "y": point[1]}
+        out.point = {"x": point[0], "y": point[1]}
         return point[0], point[1], verified
 
     async def _settle(self) -> bytes:
@@ -519,8 +533,8 @@ class Actions:
 
     # --- the skills: each returns whether it touched the software -----------------
 
-    async def _nhap(self, op: ThaoTac, out: Outcome) -> bool:
-        d, value = self.d, op.gia_tri
+    async def _skill_type(self, op: Operation, out: Outcome) -> bool:
+        d, value = self.d, op.value
         sx, sy, verified = await self._locate(op, out)
         await self._typeable(sx, sy)
         await d.click(sx, sy)
@@ -529,18 +543,18 @@ class Actions:
             await d.key("delete")
         else:
             await d.type_text(value)
-        after = op.tuy_chon.get("sau_khi_nhap", "khong")
+        after = op.options.get("after_typing", "none")
         if after in ("tab", "enter"):
             await d.key(after)
         await self._settle()
-        out.doc_lai = await self._read_field(op, sx, sy)
-        out.do_tin_cay = _confidence(verified, out.doc_lai)
+        out.read_back = await self._read_field(op, sx, sy)
+        out.confidence = _confidence(verified, out.read_back)
         return True
 
-    async def _chon(self, op: ThaoTac, out: Outcome) -> bool:
-        d, value = self.d, op.gia_tri
+    async def _skill_select(self, op: Operation, out: Outcome) -> bool:
+        d, value = self.d, op.value
         sx, sy, verified = await self._locate(op, out)
-        if op.tuy_chon.get("cach_chon", "mo_danh_sach") == "go_chu":
+        if op.options.get("select_by", "open_list") == "type_text":
             await self._typeable(sx, sy)
             await d.click(sx, sy)
             await d.hotkey("ctrl+a")
@@ -552,7 +566,7 @@ class Actions:
             await self._settle()
             item = None
             for step in range(LIST_SCROLLS + 1):
-                point = await d.ground(f"mục '{value}' trong danh sách đang mở", [value])
+                point = await d.ground(f"item '{value}' in the open drop-down list", [value])
                 if point and value_in(value, await d.read_region(
                         self._box(point[0], point[1], 300, 18, 300, 18), LABEL_PROMPT, "item")):
                     item = point
@@ -564,93 +578,93 @@ class Actions:
             if item is None:
                 await d.key("esc")
                 await self._settle()
-                raise ActionStop("khong_lam_duoc", "khong_co_muc", "danh sách không có mục cần chọn")
+                raise ActionStop("failed", "no_such_item", "the list has no such item")
             await d.click(*item)
             await self._settle()
-        out.doc_lai = await self._read_field(op, sx, sy)
-        out.do_tin_cay = _confidence(verified, out.doc_lai)
+        out.read_back = await self._read_field(op, sx, sy)
+        out.confidence = _confidence(verified, out.read_back)
         return True
 
-    async def _read_tick(self, op: ThaoTac, sx: int, sy: int) -> bool | None:
+    async def _read_tick(self, op: Operation, sx: int, sy: int) -> bool | None:
         text = await self.d.read_region(self._box(sx, sy, 200, 25, 200, 25),
-                                        tick_prompt(op.mo_ta), "tick")
+                                        tick_prompt(op.description), "tick")
         return TICK_ANSWERS.get(first_word(text))
 
-    async def _tick(self, op: ThaoTac, out: Outcome) -> bool:
+    async def _skill_check(self, op: Operation, out: Outcome) -> bool:
         sx, sy, verified = await self._locate(op, out)
         state = await self._read_tick(op, sx, sy)
         if state is None:
-            raise ActionStop("khong_lam_duoc", "khong_doc_duoc", "không đọc được trạng thái ô")
+            raise ActionStop("failed", "unreadable", "the state of the box cannot be read")
         acted = False
-        if state != op.gia_tri:
+        if state != op.value:
             await self.d.click(sx, sy)
             await self._settle()
             state = await self._read_tick(op, sx, sy)
             acted = True
-        out.doc_lai = state
-        out.do_tin_cay = _confidence(verified, state)
+        out.read_back = state
+        out.confidence = _confidence(verified, state)
         return acted
 
-    async def _bam(self, op: ThaoTac, out: Outcome) -> bool:
+    async def _skill_click(self, op: Operation, out: Outcome) -> bool:
         sx, sy, verified = await self._locate(op, out)
-        await self.d.click(sx, sy, button=2 if op.tuy_chon.get("kieu_bam") == "phai" else 1)
+        await self.d.click(sx, sy, button=2 if op.options.get("click") == "right" else 1)
         await self._settle()
-        out.do_tin_cay = 0.9 if verified else 0.6
+        out.confidence = 0.9 if verified else 0.6
         return True
 
-    async def _phim(self, op: ThaoTac, out: Outcome) -> bool:
-        tool, args = parse_combo(op.gia_tri)
+    async def _skill_key(self, op: Operation, out: Outcome) -> bool:
+        tool, args = parse_combo(op.value)
         await self.d.call(tool, args)
         await self._settle()
         return True
 
-    async def _doc(self, op: ThaoTac, out: Outcome) -> bool:
+    async def _skill_read(self, op: Operation, out: Outcome) -> bool:
         sx, sy, verified = await self._locate(op, out)
-        out.doc_lai = await self._read_field(op, sx, sy)
-        out.do_tin_cay = _confidence(verified, out.doc_lai)
+        out.read_back = await self._read_field(op, sx, sy)
+        out.confidence = _confidence(verified, out.read_back)
         return False
 
-    async def _cho(self, op: ThaoTac, out: Outcome) -> bool:
-        """Look again about every second until it shows up; the action's own
-        timeout (het_han_s) ends the wait with het_gio."""
+    async def _skill_wait(self, op: Operation, out: Outcome) -> bool:
+        """Look again about every second until it shows up; the operation's own
+        timeout (timeout_s) ends the wait with `timeout`."""
         frame = self.d.raw_frame
         while True:
-            reply = (await self.d.ask([frame], wait_prompt(op.mo_ta, op.nhan)) or "").strip()
+            reply = (await self.d.ask([frame], wait_prompt(op.description, op.label)) or "").strip()
             lines = reply.splitlines()
             if lines and first_word(lines[0]) == "CO":
                 text = "\n".join(lines[1:]).strip()
-                out.doc_lai = text or None
-                out.do_tin_cay = 0.8
+                out.read_back = text or None
+                out.confidence = 0.8
                 return False
             await asyncio.sleep(WAIT_POLL)
             frame = await self.d.screenshot()
 
-    # --- mo_cua_so: bring the software's window to the front --------------------------
+    # --- open_window: bring the software's window to the front --------------------------
 
-    async def _mo_cua_so(self, op: ThaoTac, out: Outcome) -> None:
+    async def _open_window(self, op: Operation, out: Outcome) -> None:
         """Screenshots, the mouse and Win+R (no window API):
           1. an allowed window already in front -> ok, nothing touched;
           2. a window of the program is open: its taskbar button is hovered and clicked
              only when the preview shows an allowed window title;
           3. the program is not running and its .exe is in MO_APP (set on this machine,
              never sent by AgentOffice): started with Win+R, each step checked on a
-             screenshot. Anything else -> khong_thay."""
+             screenshot. Anything else -> not_found."""
         d = self.d
         allowed = list(self._allowed)
-        if op.dich.get("cua_so") and op.dich["cua_so"] not in allowed:
-            allowed.append(op.dich["cua_so"])
-        cho = op.tuy_chon.get("cho_s")
-        cho = float(cho) if isinstance(cho, (int, float)) and cho > 0 else MO_CUA_SO_WAIT
-        end = time.monotonic() + max(1.0, op.het_han_s - 3)   # het_han_s bounds the whole action
-        exes = [e.strip() for e in (op.tuy_chon.get("tien_trinh") or self._tien_trinh)
+        if op.window and op.window not in allowed:
+            allowed.append(op.window)
+        wait = op.options.get("wait_s")
+        wait = float(wait) if isinstance(wait, (int, float)) and wait > 0 else OPEN_WINDOW_WAIT
+        end = time.monotonic() + max(1.0, op.timeout_s - 3)   # timeout_s bounds the whole operation
+        exes = [e.strip() for e in (op.options.get("processes") or self._processes)
                 if isinstance(e, str) and e.strip()]
 
         frame = await d.screenshot()
-        if op.chup == "truoc_sau":
+        if op.capture == "before_after":
             out.frame_before = frame
         win = await self._window(frame)
         entry, name = win.match(allowed) if win else (None, None)
-        out.cua_so = name
+        out.window = name
         if entry:
             out.frame_after = frame
             return                                   # already in front: nothing touched
@@ -658,24 +672,24 @@ class Actions:
         if found:
             point, target = found
             await d.click(*point)
-            await self._wait_window(allowed, min(end, time.monotonic() + cho), cho, out, target)
+            await self._wait_window(allowed, min(end, time.monotonic() + wait), wait, out, target)
             return
-        what = ", ".join(dict.fromkeys(exe_name(e) for e in exes)) or op.dich.get("cua_so") or "?"
-        seen_note = f" (đã thấy: {', '.join(dict.fromkeys(seen))[:120]})" if seen else ""
+        what = ", ".join(dict.fromkeys(exe_name(e) for e in exes)) or op.window or "?"
+        seen_note = f" (seen: {', '.join(dict.fromkeys(seen))[:120]})" if seen else ""
         if running:      # open with another title: never start a second copy
-            raise ActionStop("khong_thay", "khong_co_cua_so_duoc_phep",
-                             f"'{what}' đang chạy nhưng không có cửa sổ nào khớp cua_so_cho_phep"
-                             + seen_note)
+            raise ActionStop("not_found", "no_allowed_window",
+                             f"'{what}' is running but none of its windows matches "
+                             "allowed_windows" + seen_note)
         command = next((MO_APP[e.lower()] for e in exes if e.lower() in MO_APP), None)
         if command is None:
-            raise ActionStop("khong_thay", "khong_co_trong_danh_sach",
-                             f"không có cửa sổ '{what}' đang mở, và chương trình không có trong "
-                             "danh sách được phép mở trên máy (MO_APP)" + seen_note)
-        await self._launch(command, allowed, end, cho, out)
+            raise ActionStop("not_found", "not_in_allowlist",
+                             f"no '{what}' window is open, and the program is not in this "
+                             "machine's list of programs it may start (MO_APP)" + seen_note)
+        await self._launch(command, allowed, end, wait, out)
 
-    async def _wait_window(self, allowed: list, deadline: float, cho: float, out: Outcome,
+    async def _wait_window(self, allowed: list, deadline: float, wait: float, out: Outcome,
                            target: str | None = None) -> None:
-        """Until an allowed window is in front (ok) or the deadline (het_gio). After a
+        """Until an allowed window is in front (ok) or the deadline (timeout). After a
         taskbar click, several windows on one button show previews: one more click on
         the one with the allowed title."""
         d = self.d
@@ -685,17 +699,18 @@ class Actions:
             frame = d.raw_frame
             win = await self._window(frame)
             entry, name = win.match(allowed) if win else (None, None)
-            out.cua_so = name
+            out.window = name
             if entry:
                 out.frame_after = frame
                 return
             if time.monotonic() >= deadline:
                 out.frame_after = frame
-                raise ActionStop("het_gio", "het_gio",
-                                 f"sau {cho:g} s cửa sổ ở trước vẫn là '{(name or '?')[:60]}'")
+                raise ActionStop("timeout", "timeout",
+                                 f"after {wait:g} s the window in front is still "
+                                 f"'{(name or '?')[:60]}'")
             if not tried_preview:
                 tried_preview = True
-                p2 = await d.ground(f"ô xem trước của cửa sổ '{target}' phía trên thanh tác vụ")
+                p2 = await d.ground(f"the preview card of the window '{target}' above the taskbar")
                 if p2 and p2[1] >= 0.4 * d.scr_h:
                     await d.click(*p2)
                     await self._settle()
@@ -703,13 +718,13 @@ class Actions:
             await asyncio.sleep(1.0)
             await d.screenshot()
 
-    async def _launch(self, command: str, allowed: list, end: float, cho: float,
+    async def _launch(self, command: str, allowed: list, end: float, wait: float,
                       out: Outcome) -> None:
         """Start a program with Win+R. `command` comes from MO_APP only. Nothing is
         typed unless the Run box is seen in front; Enter only after the box is read
         back showing exactly `command`; Esc closes the box otherwise."""
         d = self.d
-        log(f"mo_cua_so: mở chương trình bằng Win+R ('{command}')")
+        log(f"open_window: mở chương trình bằng Win+R ('{command}')")
         await d.hotkey("win+r")
         run = None
         for _ in range(RUN_LOOKS):
@@ -719,8 +734,8 @@ class Actions:
                 run = win
                 break
         if run is None:
-            raise ActionStop("khong_lam_duoc", "khong_mo_duoc_hop_run",
-                             "đã bấm Win+R nhưng không thấy hộp Run ở trước; không gõ gì")
+            raise ActionStop("failed", "run_box_failed",
+                             "Win+R was pressed but no Run box came to the front; nothing typed")
         await d.hotkey("ctrl+a")
         await d.type_text(command)
         await asyncio.sleep(RUN_DELAY)
@@ -730,13 +745,13 @@ class Actions:
         seen = await d.read_region((x0, y0, max(1, x1 - x0), max(1, y1 - y0)), RUN_READ_PROMPT, "run")
         if not same_command(seen, command):
             await d.key("esc")
-            raise ActionStop("khong_lam_duoc", "lenh_run_khong_khop",
-                             "ô của hộp Run không hiện đúng lệnh đã định; đã đóng hộp Run, "
-                             "không chạy gì")
+            raise ActionStop("failed", "run_command_mismatch",
+                             "the Run box does not show the intended command; closed it, "
+                             "nothing started")
         await d.key("enter")
-        await self._wait_window(allowed, min(end, time.monotonic() + cho), cho, out)
+        await self._wait_window(allowed, min(end, time.monotonic() + wait), wait, out)
 
-    async def _find_on_taskbar(self, op: ThaoTac, exes: list, allowed: list, frame: bytes,
+    async def _find_on_taskbar(self, op: Operation, exes: list, allowed: list, frame: bytes,
                                deadline: float) -> tuple:
         """(found, running, titles seen). found = (button point, window title) of the
         taskbar button whose hover preview shows an allowed window, or None. running =
@@ -749,7 +764,7 @@ class Actions:
         picked one first, then the others; only what the preview SAYS decides."""
         d = self.d
         what = (", ".join(dict.fromkeys(exe_name(e) for e in exes))
-                or op.dich.get("cua_so") or op.mo_ta or allowed[0])
+                or op.window or op.description or allowed[0])
         k = d.scr_w / (d.img_w or d.scr_w)
         bar_top = round(TASKBAR_TOP * d.scr_h)
         bar_y = round((1 + TASKBAR_TOP) / 2 * d.scr_h)
@@ -758,7 +773,7 @@ class Actions:
         pick = await self._pick_icon(buttons, what, bar_top)
         picked = next((on for x, on in buttons if x == pick), None)
         if picked is False:
-            log(f"mo_cua_so: '{what}' có trên thanh tác vụ nhưng chưa chạy")
+            log(f"open_window: '{what}' có trên thanh tác vụ nhưng chưa chạy")
             return None, False, []
         xs = [x for x, on in sorted(buttons, key=lambda b: (b[0] != pick, b[0])) if on]
         # The model also "picks" an icon for a program that is not on the taskbar at all
@@ -776,8 +791,15 @@ class Actions:
             if titles is None:
                 continue
             target = next((t for t in titles if preview_matches(t, allowed)), None)
+            if not target and titles and x == pick and any("*" in str(e) for e in allowed):
+                # A pattern like "* - Notepad": the preview cuts long titles before
+                # the program's name, so it cannot show the match. The model picked
+                # this button as the program's and it has a window: click it - the
+                # window in front is checked against the pattern afterwards.
+                target = titles[0]
+                log(f"open_window: nút chương trình ở x={x} có cửa sổ (mẫu '*': kiểm lại sau khi bấm)")
             if target:
-                log(f"mo_cua_so: nút thanh tác vụ ở x={x} có cửa sổ được phép")
+                log(f"open_window: nút thanh tác vụ ở x={x} có cửa sổ được phép")
                 return ((x, bar_y), target), True, seen_titles
             seen_titles += titles
             named = named or any(n and n in _norm(t) for t in titles for n in names)
@@ -803,9 +825,9 @@ class Actions:
         m = re.search(r"\d+", answer or "")
         n = int(m.group()) if m else 0
         if not 1 <= n <= len(buttons):
-            log(f"mo_cua_so: model không chọn được biểu tượng '{what}'")
+            log(f"open_window: model không chọn được biểu tượng '{what}'")
             return None
-        log(f"mo_cua_so: model chọn biểu tượng số {n} (x={buttons[n - 1][0]})")
+        log(f"open_window: model chọn biểu tượng số {n} (x={buttons[n - 1][0]})")
         return buttons[n - 1][0]
 
     async def _read_preview(self, base: bytes, x: int, bar_top: int) -> list | None:

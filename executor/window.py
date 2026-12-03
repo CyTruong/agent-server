@@ -146,11 +146,12 @@ DIALOG_BODY_PROMPT = (
 
 
 def parse_dialog(text: str | None, title: str) -> dict:
-    """One hop_thoai entry from the model's answer about a dialog's picture."""
+    """One `dialogs` entry from the model's answer about a dialog's picture (the
+    model answers in the JSON keys of DIALOG_BODY_PROMPT; the entry uses v2 names)."""
     data = _json(text) or {}
     buttons = data.get("nut") if isinstance(data.get("nut"), list) else []
     body = data.get("noi_dung")
     if not isinstance(body, str):
         body = "" if data else re.sub(r"\s+", " ", text or "").strip()
-    return {"tieu_de": title[:200], "noi_dung": body[:500],
-            "nut": [str(b)[:40] for b in buttons[:6] if str(b).strip()]}
+    return {"title": title[:200], "text": body[:500],
+            "buttons": [str(b)[:40] for b in buttons[:6] if str(b).strip()]}

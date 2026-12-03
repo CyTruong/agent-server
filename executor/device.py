@@ -46,7 +46,7 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
     def __init__(self, channel):
         self.relay = channel
         self.device_id = getattr(channel, "device_id", "")
-        self.task_id = ""      # the action (thao_tac id) being worked on
+        self.task_id = ""      # the operation (its id) being worked on
         self.touched = False   # an input reached the software during this action
         self.guard = None      # async (tool, args) run before each call; raises to refuse
         self.raw_frame = None
@@ -59,7 +59,7 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
     def screen_size(self) -> tuple:
         return self.relay.frame_sw, self.relay.frame_sh
 
-    async def call(self, tool: str, args: dict) -> str:
+    async def call(self, tool: str, args: dict, timeout: float | None = None) -> str:
         """One device call, never retried. Returns the PC's detail text; raises
         DeviceError, or whatever the guard raises (nothing is sent then)."""
         if self.guard is not None:
@@ -67,7 +67,8 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
         if tool in INPUT_TOOLS:
             self.touched = True
         try:
-            res = await self.relay.call_device(tool, args, self.task_id, timeout=DEVICE_TIMEOUT)
+            res = await self.relay.call_device(tool, args, self.task_id,
+                                               timeout=max(DEVICE_TIMEOUT, timeout or 0))
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
@@ -110,12 +111,12 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
         except Exception:  # noqa: BLE001 - best-effort
             pass
 
-    async def status(self, phien_id: str, message: str, step: int = 0, total: int = 0,
+    async def status(self, session_id: str, message: str, step: int = 0, total: int = 0,
                      final: bool = False) -> None:
         """Status line on the device's own page (the observer's view at the machine).
         Never carries a value being typed."""
-        msg = ({"type": "done", "task_id": phien_id, "result": message} if final else
-               {"type": "progress", "task_id": phien_id, "step": step, "max_steps": total,
+        msg = ({"type": "done", "task_id": session_id, "result": message} if final else
+               {"type": "progress", "task_id": session_id, "step": step, "max_steps": total,
                 "message": message})
         try:
             await self.relay.send_ui(msg)

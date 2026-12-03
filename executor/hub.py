@@ -45,10 +45,10 @@ class ExecutorHub:
         await asyncio.gather(*tasks)
 
     async def learn_screens(self) -> None:
-        """One screenshot per device before greeting AgentOffice, so the first `chao`
-        carries the screen size (AgentOffice keys its remembered `goi_y` points by
-        it). No side effect on the PC; a device that is offline is skipped (its
-        `man_hinh` stays null until a later reconnect)."""
+        """One screenshot per device before greeting AgentOffice, so the first `hello`
+        carries the screen size (AgentOffice keys its remembered `hint` points by
+        it). No side effect on the PC; a device that is offline is skipped: its client
+        keeps trying a screenshot and connects once it has one (v2: `screen` required)."""
         for _ in range(int(RELAY_WAIT_S / 0.2)):
             if getattr(self.relay, "connected", True):
                 break
@@ -61,7 +61,7 @@ class ExecutorHub:
                 log(f"máy '{device_id}': màn hình {w}x{h}")
             except (asyncio.TimeoutError, DeviceError) as e:
                 log(f"máy '{device_id}': chưa chụp được màn hình ({e or 'timeout'}); "
-                    "gửi chao không kèm cỡ màn hình")
+                    "chưa nối AgentOffice cho tới khi chụp được (hello cần cỡ màn hình)")
         await asyncio.gather(*(one(i, s.device) for i, s in self.sessions.items()))
 
     async def on_chat(self, msg: dict) -> None:

@@ -1,7 +1,7 @@
 """Console logging, tagged with the device and action being worked on.
 
-Never log a value typed into the software or read back from it (gia_tri,
-doc_lai): the protocol keeps business data out of long-term logs. Log ids,
+Never log a value typed into the software or read back from it (`value`,
+`read_back`): the protocol keeps business data out of long-term logs. Log ids,
 skills, statuses, sizes and times.
 """
 import contextvars

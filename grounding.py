@@ -153,12 +153,15 @@ class GroundingMixin:
         im.save(buf, format="PNG")
 
         if GROUND_IS_TARS:
-            hints = []
-            if keywords:
-                hints.append("its visible text: " + ", ".join(f"'{k}'" for k in keywords if k))
+            # Protocol v2 §7: the description is English, the label is the software's
+            # own text (Vietnamese, Japanese...) copied as on screen: two separate parts.
+            what = target
+            texts = [k for k in keywords or [] if k]
+            if texts:
+                what += "\nThe text shown on or next to it must be: " + ", ".join(
+                    f"'{k}'" for k in texts)
             if window:
-                hints.append(f"inside the window '{window}'")
-            what = target + (f" ({'; '.join(hints)})" if hints else "")
+                what += f"\nIt is inside the window titled: '{window}'"
             prompt = TARS_PROMPT.format(target=what)
         else:
             # Qwen-VL: the description alone. Measured on a form: adding the label

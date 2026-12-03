@@ -30,10 +30,10 @@ OFFICE_URL = os.environ.get("OFFICE_URL", "")
 # Private CA for AgentOffice; empty = the system trust store (public cert,
 # Tailscale HTTPS).
 OFFICE_CA_FILE = os.environ.get("OFFICE_CA_FILE", "")
-# Machine keys (khoa_may) of the paired devices. A secret: written 0600.
+# Machine keys (machine_key) of the paired devices. A secret: written 0600.
 EXECUTOR_KEYS = os.environ.get("EXECUTOR_KEYS", str(HERE / "executor_keys.json"))
-EXECUTOR_VERSION = "0.2.0"
-# `chao.nhom`: the machines of one linux-agent share its GPU, so AgentOffice runs one
+EXECUTOR_VERSION = "0.3.0"
+# `hello.group`: the machines of one linux-agent share its GPU, so AgentOffice runs one
 # run at a time per group. Default: this host's name (same for every paired device).
 EXECUTOR_GROUP = (os.environ.get("EXECUTOR_GROUP", "").strip() or socket.gethostname())[:128]
 

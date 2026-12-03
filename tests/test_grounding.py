@@ -9,7 +9,7 @@ import pytest
 import grounding
 from executor.actions import Actions
 from executor.device import Device
-from executor.protocol import parse_thao_tac
+from executor.protocol import parse_operation
 from fakes import FakeModels, FakePC, op
 from grounding import parse_point
 
@@ -36,9 +36,9 @@ def test_every_call_uses_the_shared_model_settings(monkeypatch):
     pc = FakePC()
     models = FakeModels().install(monkeypatch)
     models.field = "0312345678"
-    msg = op("nhap", gia_tri="0312345678")
-    out = asyncio.run(Actions(Device(pc)).run(parse_thao_tac(msg), ["Tờ khai nhập khẩu"]))
-    assert out.trang_thai == "ok"
+    msg = op("type", value="0312345678")
+    out = asyncio.run(Actions(Device(pc)).run(parse_operation(msg), ["Tờ khai nhập khẩu"]))
+    assert out.status == "ok"
     assert len(models.options) >= 3
     assert {o for o in models.options} == {(grounding.MODEL, grounding.NUM_CTX, False)}
     assert grounding.GROUND_MODEL == grounding.MODEL

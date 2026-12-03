@@ -5,7 +5,7 @@ import pytest
 
 from executor.actions import Actions, exe_name, parse_combo
 from executor.device import Device
-from executor.protocol import parse_thao_tac
+from executor.protocol import parse_operation
 from executor.window import parse_dialog
 from fakes import FakeModels, FakePC, op, tars_count
 
@@ -20,7 +20,7 @@ def env(monkeypatch):
 
 
 def run(actions, msg, allowed=ALLOWED):
-    return asyncio.run(actions.run(parse_thao_tac(msg), allowed))
+    return asyncio.run(actions.run(parse_operation(msg), allowed))
 
 
 # --- nhap ---------------------------------------------------------------------
@@ -28,19 +28,20 @@ def run(actions, msg, allowed=ALLOWED):
 def test_nhap_clicks_types_and_reads_back(env):
     pc, models, actions = env
     models.field = "Công ty TNHH Thương mại An Phát"
-    out = run(actions, op("nhap", gia_tri="Công ty TNHH Thương mại An Phát"))
-    assert out.trang_thai == "ok"
+    out = run(actions, op("type", value="Công ty TNHH Thương mại An Phát"))
+    assert out.status == "ok"
     # Every input is the device's (BLE HID): click, Ctrl+A, then the text typed key by
     # key (the device turns Vietnamese into Telex/VNI keys). No clipboard.
     assert pc.inputs() == [("click", {"x": 960, "y": 540, "button": 1}),   # 640,360 on 1280x720
                            ("hotkey", {"combo": "ctrl+a"}),
-                           ("type", {"text": "Công ty TNHH Thương mại An Phát"})]
+                           ("type", {"text": "Công ty TNHH Thương mại "}),    # ≤ 30 bytes,
+                           ("type", {"text": "An Phát"})]                     # cut between words
     assert not any(t.startswith("clip") for t, _ in pc.calls)
     assert pc.typed() == "Công ty TNHH Thương mại An Phát"
-    assert out.doc_lai == "Công ty TNHH Thương mại An Phát"
-    assert out.do_tin_cay == 0.9 and out.toa_do == {"x": 960, "y": 540}
-    assert out.cua_so == "Tờ khai nhập khẩu"
-    assert out.frame_before and out.frame_after and out.hop_thoai == []
+    assert out.read_back == "Công ty TNHH Thương mại An Phát"
+    assert out.confidence == 0.9 and out.point == {"x": 960, "y": 540}
+    assert out.window == "Tờ khai nhập khẩu"
+    assert out.frame_before and out.frame_after and out.dialogs == []
     assert actions.d.touched
 
 
@@ -48,9 +49,9 @@ def test_long_value_is_typed_in_chunks_cut_between_words(env):
     """A Vietnamese word's tone key is typed at its end: a chunk never cuts a word."""
     pc, models, actions = env
     value = "Địa chỉ: số 12, đường Nguyễn Thị Minh Khai, phường Đa Kao, quận 1, TP. Hồ Chí Minh"
-    run(actions, op("nhap", gia_tri=value))
+    run(actions, op("type", value=value))
     chunks = [a["text"] for t, a in pc.calls if t == "type"]
-    assert len(chunks) > 1 and all(len(c.encode()) <= 60 for c in chunks)
+    assert len(chunks) > 1 and all(len(c.encode()) <= 30 for c in chunks)
     assert all(c.endswith(" ") for c in chunks[:-1])          # each ends after a word
     assert pc.typed() == value
 
@@ -59,80 +60,92 @@ def test_split_for_type():
     from typing_input import split_for_type
     assert split_for_type("") == [""]
     assert split_for_type("Xin chao") == ["Xin chao"]
-    long_word = "Nghiêng" * 12                                  # one word over 60 bytes
+    long_word = "Nghiêng" * 12                                  # one word over a chunk
     parts = split_for_type("a " + long_word + " b")
     assert "".join(parts) == "a " + long_word + " b"
-    assert all(len(x.encode()) <= 60 for x in parts)
+    assert all(len(x.encode()) <= 30 for x in parts)
     text = "  hai  dấu cách  "                                    # spaces kept exactly
     assert "".join(split_for_type(text, 8)) == text
 
 
-def test_text_the_device_cannot_type_is_khong_ho_tro(env):
+def test_text_the_device_cannot_type_is_failed_value(env):
     """The device's typing mode (its web page) cannot type it, e.g. Vietnamese with
-    mode 'ascii': it refuses the chunk -> khong_ho_tro, the reason passed on."""
+    mode 'ascii': it refuses the chunk -> failed / value (protocol v2 §8.3), the
+    reason passed on."""
     pc, models, actions = env
     pc.refuse["type"] = "cannot type (ascii): Vietnamese letters need typing mode telex or vni"
-    out = run(actions, op("nhap", gia_tri="Công ty"))
-    assert out.trang_thai == "khong_ho_tro" and out.loi["ma"] == "bang_ma"
-    assert "telex or vni" in out.loi["mo_ta"] and pc.typed() == ""
+    out = run(actions, op("type", value="Công ty"))
+    assert out.status == "failed" and out.error["code"] == "value"
+    assert "telex or vni" in out.error["message"] and pc.typed() == ""
+
+
+@pytest.mark.parametrize("value, char", [("Công ty 東京 A-1", "東"), ("カタカナ", "カ"),
+                                         ("ＡＢＣ", "Ａ"), ("はい", "は")])
+def test_japanese_is_refused_before_anything_is_touched(env, value, char):
+    """Protocol v2 §8: Japanese may come in `value`; this machine cannot type it yet
+    -> failed / value naming the character, nothing touched, nothing replaced."""
+    pc, models, actions = env
+    out = run(actions, op("type", value=value))
+    assert out.status == "failed" and out.error["code"] == "value"
+    assert f"'{char}'" in out.error["message"] and pc.calls == []
 
 
 def test_a_device_error_while_typing_stays_loi_thiet_bi(env):
     pc, models, actions = env
     pc.refuse["type"] = "HID queue full"
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "loi_thiet_bi"
+    out = run(actions, op("type", value="x"))
+    assert out.status == "device_error"
 
 
 def test_empty_value_clears_the_field(env):
     pc, models, actions = env
     models.field = "(trống)"
-    out = run(actions, op("nhap", gia_tri=""))
+    out = run(actions, op("type", value=""))
     assert ("key", {"name": "delete"}) in pc.inputs() and pc.typed() == ""
-    assert out.doc_lai == ""
+    assert out.read_back == ""
 
 
 def test_after_typing_tab_is_pressed(env):
     pc, models, actions = env
-    run(actions, op("nhap", gia_tri="x", tuy_chon={"sau_khi_nhap": "tab"}))
+    run(actions, op("type", value="x", options={"after_typing": "tab"}))
     assert pc.inputs()[-1] == ("key", {"name": "tab"})
 
 
 def test_hint_whose_label_reads_back_skips_ui_tars(env):
     pc, models, actions = env
-    msg = op("nhap", gia_tri="x")
-    msg["dich"]["goi_y"] = {"x": 812, "y": 344}
+    msg = op("type", value="x")
+    msg["target"]["hint"] = {"x": 812, "y": 344}
     out = run(actions, msg)
     assert tars_count(models) == 0
     assert pc.inputs()[0][1] == {"x": 812, "y": 344, "button": 1}
-    assert out.toa_do == {"x": 812, "y": 344}
+    assert out.point == {"x": 812, "y": 344}
 
 
 def test_spot_without_the_label_is_not_touched(env):
     pc, models, actions = env
     models.label = "Mã số thuế"
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "khong_thay" and out.loi["ma"] == "nhan_khong_khop"
+    out = run(actions, op("type", value="x"))
+    assert out.status == "not_found" and out.error["code"] == "label_mismatch"
     assert pc.inputs() == [] and not actions.d.touched
 
 
 def test_ui_tars_finding_nothing_is_khong_thay(env):
     pc, models, actions = env
     models.points = []
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "khong_thay" and pc.inputs() == []
+    out = run(actions, op("type", value="x"))
+    assert out.status == "not_found" and pc.inputs() == []
 
 
 def test_multiline_value_is_refused_before_touching(env):
     pc, models, actions = env
-    out = run(actions, op("nhap", gia_tri="dòng 1\ndòng 2"))
-    assert out.trang_thai == "khong_lam_duoc" and pc.calls == []
+    out = run(actions, op("type", value="dòng 1\ndòng 2"))
+    assert out.status == "failed" and pc.calls == []
 
 
 def test_other_code_page_is_not_supported(env):
     pc, models, actions = env
-    out = run(actions, op("nhap", gia_tri="x", tuy_chon={"bang_ma": "tcvn3"}))
-    assert out.trang_thai == "khong_ho_tro" and pc.calls == []
+    out = run(actions, op("type", value="x", options={"encoding": "tcvn3"}))
+    assert out.status == "unsupported" and pc.calls == []
 
 
 # --- the window in front --------------------------------------------------------
@@ -140,8 +153,8 @@ def test_other_code_page_is_not_supported(env):
 def test_wrong_window_touches_nothing(env):
     pc, models, actions = env
     models.title = "Zalo"
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "cua_so_sai" and out.cua_so == "Zalo"
+    out = run(actions, op("type", value="x"))
+    assert out.status == "wrong_window" and out.window == "Zalo"
     assert pc.inputs() == [] and not actions.d.touched
 
 
@@ -149,8 +162,8 @@ def test_title_is_read_off_the_screenshot_only(env):
     """No UI Automation: the window title comes from the model reading the screenshot."""
     pc, models, actions = env
     models.title = "To khai nhap khau - Phan mem HQ"
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "ok" and out.cua_so.startswith("To khai")
+    out = run(actions, op("type", value="x"))
+    assert out.status == "ok" and out.window.startswith("To khai")
     assert not any(tool == "uia" for tool, _ in pc.calls)
 
 
@@ -166,22 +179,22 @@ def test_button_press_lists_the_new_dialog_and_does_not_close_it(env):
         models.win_box = [250, 250, 750, 750]
     pc.on_input = dialog_opens
     models.dialog_body = '{"noi_dung": "Ghi thành công", "nut": ["OK"]}'
-    out = run(actions, op("bam", dich={"mo_ta": "nút Ghi", "nhan": "Ghi"}))
-    assert out.trang_thai == "ok" and out.doc_lai is None
+    out = run(actions, op("click", target={"description": "nút Ghi", "label": "Ghi"}))
+    assert out.status == "ok" and out.read_back is None
     assert [c[0] for c in pc.inputs()] == ["click"]
-    assert out.hop_thoai == [{"tieu_de": "Thông báo", "noi_dung": "Ghi thành công", "nut": ["OK"]}]
-    assert out.cua_so == "Thông báo"
+    assert out.dialogs == [{"title": "Thông báo", "text": "Ghi thành công", "buttons": ["OK"]}]
+    assert out.window == "Thông báo"
 
 
 def test_double_click_is_not_supported(env):
     pc, models, actions = env
-    out = run(actions, op("bam", dich={"mo_ta": "dòng 1"}, tuy_chon={"kieu_bam": "doi"}))
-    assert out.trang_thai == "khong_ho_tro" and pc.calls == []
+    out = run(actions, op("click", target={"description": "dòng 1"}, options={"click": "double"}))
+    assert out.status == "unsupported" and pc.calls == []
 
 
 def test_right_click(env):
     pc, models, actions = env
-    run(actions, op("bam", dich={"mo_ta": "dòng 1"}, tuy_chon={"kieu_bam": "phai"}))
+    run(actions, op("click", target={"description": "dòng 1"}, options={"click": "right"}))
     assert pc.inputs()[0][1]["button"] == 2
 
 
@@ -203,14 +216,14 @@ def test_parse_combo(combo, expected):
 
 def test_forbidden_key_is_refused(env):
     pc, models, actions = env
-    out = run(actions, op("phim", dich={}, gia_tri="win+r"))
-    assert out.trang_thai == "khong_ho_tro" and pc.calls == []
+    out = run(actions, op("key", target={}, value="win+r"))
+    assert out.status == "unsupported" and pc.calls == []
 
 
 def test_key_goes_to_the_window_in_front(env):
     pc, models, actions = env
-    out = run(actions, op("phim", dich={}, gia_tri="ctrl+s"))
-    assert out.trang_thai == "ok" and pc.inputs() == [("hotkey", {"combo": "ctrl+s"})]
+    out = run(actions, op("key", target={}, value="ctrl+s"))
+    assert out.status == "ok" and pc.inputs() == [("hotkey", {"combo": "ctrl+s"})]
 
 
 # --- tick ---------------------------------------------------------------------------
@@ -218,23 +231,23 @@ def test_key_goes_to_the_window_in_front(env):
 def test_tick_already_right_is_not_clicked(env):
     pc, models, actions = env
     models.ticks = ["CO"]
-    out = run(actions, op("tick", dich={"mo_ta": "ô Đồng ý"}, gia_tri=True))
-    assert out.trang_thai == "ok" and out.doc_lai is True
+    out = run(actions, op("check", target={"description": "ô Đồng ý"}, value=True))
+    assert out.status == "ok" and out.read_back is True
     assert pc.inputs() == [] and not actions.d.touched
 
 
 def test_tick_is_clicked_and_read_again(env):
     pc, models, actions = env
     models.ticks = ["KHONG", "Có."]
-    out = run(actions, op("tick", dich={"mo_ta": "ô Đồng ý"}, gia_tri=True))
-    assert [c[0] for c in pc.inputs()] == ["click"] and out.doc_lai is True
+    out = run(actions, op("check", target={"description": "ô Đồng ý"}, value=True))
+    assert [c[0] for c in pc.inputs()] == ["click"] and out.read_back is True
 
 
 def test_unreadable_tick_is_not_clicked(env):
     pc, models, actions = env
     models.ticks = ["KHONG_RO"]
-    out = run(actions, op("tick", dich={"mo_ta": "ô Đồng ý"}, gia_tri=True))
-    assert out.trang_thai == "khong_lam_duoc" and pc.inputs() == []
+    out = run(actions, op("check", target={"description": "ô Đồng ý"}, value=True))
+    assert out.status == "failed" and pc.inputs() == []
 
 
 # --- chon ---------------------------------------------------------------------------
@@ -244,13 +257,13 @@ def test_pick_from_an_open_list(env):
     models.label = "Loại hình\nA11 - Nhập kinh doanh"
     models.points = [(640, 360), (640, 420)]
     models.field = "A11 - Nhập kinh doanh"
-    msg = op("chon", dich={"mo_ta": "ô chọn Loại hình", "nhan": "Loại hình"},
-             gia_tri="A11 - Nhập kinh doanh")
+    msg = op("select", target={"description": "ô chọn Loại hình", "label": "Loại hình"},
+             value="A11 - Nhập kinh doanh")
     out = run(actions, msg)
-    assert out.trang_thai == "ok"
+    assert out.status == "ok"
     assert [a for t, a in pc.inputs()] == [{"x": 960, "y": 540, "button": 1},
                                           {"x": 960, "y": 630, "button": 1}]
-    assert out.doc_lai == "A11 - Nhập kinh doanh"
+    assert out.read_back == "A11 - Nhập kinh doanh"
 
 
 def test_missing_item_closes_the_list(env, monkeypatch):
@@ -258,10 +271,10 @@ def test_missing_item_closes_the_list(env, monkeypatch):
     monkeypatch.setattr(a, "LIST_SCROLLS", 1)
     pc, models, actions = env
     models.label = "Loại hình\nB13 - Xuất kinh doanh"
-    msg = op("chon", dich={"mo_ta": "ô chọn Loại hình", "nhan": "Loại hình"},
-             gia_tri="A11 - Nhập kinh doanh")
+    msg = op("select", target={"description": "ô chọn Loại hình", "label": "Loại hình"},
+             value="A11 - Nhập kinh doanh")
     out = run(actions, msg)
-    assert out.trang_thai == "khong_lam_duoc" and out.loi["ma"] == "khong_co_muc"
+    assert out.status == "failed" and out.error["code"] == "no_such_item"
     assert pc.inputs()[-1] == ("key", {"name": "esc"})
     assert ("scroll", {"amount": -3}) in pc.inputs()
     assert actions.d.touched
@@ -273,34 +286,34 @@ def test_read_touches_nothing(env):
     pc, models, actions = env
     models.label = "Mã số thuế"
     models.field = "0312345678"
-    out = run(actions, op("doc", dich={"mo_ta": "ô Mã số thuế", "nhan": "Mã số thuế"}))
-    assert out.doc_lai == "0312345678" and pc.inputs() == [] and out.hop_thoai == []
+    out = run(actions, op("read", target={"description": "ô Mã số thuế", "label": "Mã số thuế"}))
+    assert out.read_back == "0312345678" and pc.inputs() == [] and out.dialogs == []
 
 
 def test_wait_until_seen(env):
     pc, models, actions = env
     models.waits = ["KHONG", "CÓ\nGhi thành công"]
-    out = run(actions, op("cho", dich={"mo_ta": "hộp thoại Thông báo"}))
-    assert out.trang_thai == "ok" and out.doc_lai == "Ghi thành công"
+    out = run(actions, op("wait", target={"description": "hộp thoại Thông báo"}))
+    assert out.status == "ok" and out.read_back == "Ghi thành công"
 
 
 def test_wait_times_out(env):
     pc, models, actions = env
-    out = run(actions, op("cho", dich={"mo_ta": "hộp thoại Thông báo"}, het_han_s=1))
-    assert out.trang_thai == "het_gio" and pc.inputs() == []
+    out = run(actions, op("wait", target={"description": "hộp thoại Thông báo"}, timeout_s=1))
+    assert out.status == "timeout" and pc.inputs() == []
 
 
 def test_screenshot_only(env):
     pc, models, actions = env
     models.title = "Zalo"                  # chup works on any window
-    out = run(actions, op("chup", dich={}))
-    assert out.trang_thai == "ok" and out.frame_after and out.frame_before is None
+    out = run(actions, op("screenshot", target={}))
+    assert out.status == "ok" and out.frame_after and out.frame_before is None
     assert pc.inputs() == []
 
 
 def test_no_screenshots_kept_when_asked(env):
     pc, models, actions = env
-    out = run(actions, op("nhap", gia_tri="x", chup="khong"))
+    out = run(actions, op("type", value="x", capture="none"))
     assert out.frame_before is None and out.frame_after is None
 
 
@@ -309,51 +322,78 @@ def test_no_screenshots_kept_when_asked(env):
 def test_device_timeout_on_click_counts_as_touched(env):
     pc, models, actions = env
     pc.fail["click"] = asyncio.TimeoutError()
-    out = run(actions, op("bam", dich={"mo_ta": "nút Ghi"}))
-    assert out.trang_thai == "loi_thiet_bi" and actions.d.touched
+    out = run(actions, op("click", target={"description": "nút Ghi"}))
+    assert out.status == "device_error" and actions.d.touched
     assert [c[0] for c in pc.calls].count("click") == 1     # never repeated
 
 
 def test_screenshot_failure_is_a_device_error(env):
     pc, models, actions = env
     pc.fail["screenshot"] = RuntimeError("relay not connected")
-    out = run(actions, op("doc", dich={"mo_ta": "ô"}))
-    assert out.trang_thai == "loi_thiet_bi" and not actions.d.touched
+    out = run(actions, op("read", target={"description": "ô"}))
+    assert out.status == "device_error" and not actions.d.touched
 
 
 def test_unknown_skill(env):
     pc, models, actions = env
-    out = run(actions, op("keo_tha", dich={"mo_ta": "x"}))
-    assert out.trang_thai == "khong_ho_tro" and pc.calls == []
+    out = run(actions, op("keo_tha", target={"description": "x"}))
+    assert out.status == "unsupported" and pc.calls == []
 
 
 def test_parse_dialog_is_defensive():
     assert parse_dialog('```json\n{"noi_dung": "Sai", "nut": "OK"}\n```', "Lỗi") == {
-        "tieu_de": "Lỗi", "noi_dung": "Sai", "nut": []}
-    assert parse_dialog("Mã số thuế không hợp lệ", "Lỗi")["noi_dung"] == "Mã số thuế không hợp lệ"
-    assert parse_dialog(None, "Lỗi") == {"tieu_de": "Lỗi", "noi_dung": "", "nut": []}
+        "title": "Lỗi", "text": "Sai", "buttons": []}
+    assert parse_dialog("Mã số thuế không hợp lệ", "Lỗi")["text"] == "Mã số thuế không hợp lệ"
+    assert parse_dialog(None, "Lỗi") == {"title": "Lỗi", "text": "", "buttons": []}
 
 
 def test_blank_title_from_the_model_is_not_allowed(env):
     pc, models, actions = env
     models.title = "   \n  "
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "cua_so_sai" and out.cua_so is None and pc.inputs() == []
+    out = run(actions, op("type", value="x"))
+    assert out.status == "wrong_window" and out.window is None and pc.inputs() == []
 
 
 def test_typing_alone_does_not_trigger_the_dialog_check(env):
     """nhap without Tab/Enter changes only its own field: no extra model call."""
     pc, models, actions = env
     pc.on_input = lambda tool, args: None
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "ok" and out.hop_thoai == []
+    out = run(actions, op("type", value="x"))
+    assert out.status == "ok" and out.dialogs == []
     assert not any(p.startswith("Ảnh là một hộp thoại") for _, p in models.calls)
 
 
 # --- report 2026-12-01 §2: never type into the wrong window ---------------------------
 
 NOTEPAD = ["Untitled - Notepad", "Không có tiêu đề - Notepad"]
-NHAP_NOTEPAD = dict(dich={"mo_ta": "vùng soạn thảo văn bản của Notepad"}, gia_tri="Xin chao")
+NOTEPAD_ANY = NOTEPAD + ["* - Notepad"]        # what AgentOffice sends since 2026-12-01
+
+
+def test_second_nhap_after_notepad_renamed_its_tab(env):
+    """Live 2026-12-01 18:40: after typing, the title was 'xin chào cy - Notepad'; the
+    retry was cua_so_sai because '* - Notepad' was not understood."""
+    pc, models, actions = env
+    models.title, models.app, models.kind = "xin chào cy", "Notepad", "document_area"
+    out = run(actions, op("type", **NHAP_NOTEPAD), NOTEPAD_ANY)
+    assert out.status == "ok" and out.window == "xin chào cy - Notepad"
+
+
+def test_open_window_running_notepad_with_a_cut_preview_title(env):
+    """Live 2026-12-01: Notepad running with another document; its preview shows a cut
+    title without '- Notepad'. With '* - Notepad' the picked running button is clicked
+    (not a second Notepad started with Win+R), then the window is checked."""
+    from fakes import desktop
+    pc, models, actions = env
+    pc.frame_for = lambda region: desktop(running=(965,), hover=pc.last_move)
+    models.windows = [BRAVE]
+    models.title, models.app = "xin chào cy", "Notepad"
+    models.icon = "4"
+    models.preview = "*xin chào cy…"
+    out = run(actions, op("open_window", **MO), NOTEPAD_ANY)
+    assert out.status == "ok" and out.window == "xin chào cy - Notepad"
+    assert ("hotkey", {"combo": "win+r"}) not in pc.inputs()
+    assert [t for t, _ in pc.inputs()] == ["click"]
+NHAP_NOTEPAD = dict(target={"description": "vùng soạn thảo văn bản của Notepad"}, value="Xin chao")
 
 
 def test_the_incident_browser_in_front_touches_nothing(env):
@@ -361,9 +401,9 @@ def test_the_incident_browser_in_front_touches_nothing(env):
     clicked, nothing selected, nothing pasted."""
     pc, models, actions = env
     models.title, models.app = "Momo - Khung hình nhận được", "Brave"
-    out = run(actions, op("nhap", **NHAP_NOTEPAD), NOTEPAD)
-    assert out.trang_thai == "cua_so_sai" and pc.inputs() == [] and not actions.d.touched
-    assert out.cua_so == "Momo - Khung hình nhận được - Brave"
+    out = run(actions, op("type", **NHAP_NOTEPAD), NOTEPAD)
+    assert out.status == "wrong_window" and pc.inputs() == [] and not actions.d.touched
+    assert out.window == "Momo - Khung hình nhận được - Brave"
 
 
 def test_notepad_tab_title_counts_as_the_windows_title(env):
@@ -371,8 +411,8 @@ def test_notepad_tab_title_counts_as_the_windows_title(env):
     model names, that is Windows' title "Untitled - Notepad"."""
     pc, models, actions = env
     models.title, models.app, models.kind = "Untitled", "Notepad", "document_area"
-    out = run(actions, op("nhap", **NHAP_NOTEPAD), NOTEPAD)
-    assert out.trang_thai == "ok" and out.cua_so == "Untitled - Notepad"
+    out = run(actions, op("type", **NHAP_NOTEPAD), NOTEPAD)
+    assert out.status == "ok" and out.window == "Untitled - Notepad"
 
 
 def test_window_switched_while_locating_stops_before_the_click(env, monkeypatch):
@@ -391,18 +431,18 @@ def test_window_switched_while_locating_stops_before_the_click(env, monkeypatch)
         models.title = "Office Agent Workspace - Brave"    # ...to another window
         return point
     actions.d.ground = ground_then_switch
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "cua_so_sai" and "ngay trước lệnh click" in out.loi["mo_ta"]
+    out = run(actions, op("type", value="x"))
+    assert out.status == "wrong_window" and "right before the click" in out.error["message"]
     assert pc.inputs() == [] and not actions.d.touched
-    assert out.cua_so == "Office Agent Workspace - Brave"
+    assert out.window == "Office Agent Workspace - Brave"
 
 
 def test_guard_needs_no_model_call_when_the_screen_did_not_change(env, monkeypatch):
     import executor.actions as a
     monkeypatch.setattr(a, "GUARD_MAX_AGE", 0)
     pc, models, actions = env
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "ok"
+    out = run(actions, op("type", value="x"))
+    assert out.status == "ok"
     from executor.window import WINDOW_PROMPT
     looks = sum(1 for _, p in models.calls if p == WINDOW_PROMPT[:40])
     assert looks == 1                       # only the first look: later screens were the same
@@ -414,8 +454,8 @@ def test_point_outside_the_allowed_window_is_not_clicked(env):
     pc, models, actions = env
     models.win_box = [0, 0, 500, 1000]       # window = left half of the screen
     models.points = [(1000, 360)]            # 1500 px on the 1920 screen: outside
-    out = run(actions, op("bam", dich={"mo_ta": "nút Ghi"}))
-    assert out.trang_thai == "khong_thay" and out.loi["ma"] == "ngoai_cua_so"
+    out = run(actions, op("click", target={"description": "nút Ghi"}))
+    assert out.status == "not_found" and out.error["code"] == "outside_window"
     assert pc.inputs() == [] and not actions.d.touched
 
 
@@ -423,16 +463,16 @@ def test_text_is_not_typed_where_text_does_not_go(env):
     """Report §2.3: the spot looks like a web page's text / a button -> no Ctrl+A."""
     pc, models, actions = env
     models.kind = "label"
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "khong_thay" and out.loi["ma"] == "khong_phai_o_nhap"
+    out = run(actions, op("type", value="x"))
+    assert out.status == "not_found" and out.error["code"] == "not_an_input"
     assert pc.inputs() == [] and not actions.d.touched
 
 
 def test_unknown_kind_is_not_typed_into(env):
     pc, models, actions = env
     models.kind = ""
-    out = run(actions, op("nhap", gia_tri="x"))
-    assert out.trang_thai == "khong_thay" and pc.inputs() == []
+    out = run(actions, op("type", value="x"))
+    assert out.status == "not_found" and pc.inputs() == []
 
 
 # --- §4: only a new window counts as a dialog ---------------------------------------------
@@ -443,9 +483,9 @@ def test_change_inside_the_same_window_is_not_a_dialog(env):
     pc, models, actions = env
     models.label = "Ghi"
     pc.on_input = lambda tool, args: setattr(pc, "dialog", True)   # the screen changes
-    out = run(actions, op("bam", dich={"mo_ta": "nút Ghi", "nhan": "Ghi"}))
-    assert out.trang_thai == "ok" and out.hop_thoai == []
-    assert out.cua_so == "Tờ khai nhập khẩu"
+    out = run(actions, op("click", target={"description": "nút Ghi", "label": "Ghi"}))
+    assert out.status == "ok" and out.dialogs == []
+    assert out.window == "Tờ khai nhập khẩu"
 
 
 def test_title_change_of_the_same_window_is_not_a_dialog(env):
@@ -458,9 +498,9 @@ def test_title_change_of_the_same_window_is_not_a_dialog(env):
             pc.dialog = True
             models.title = "Xin chao"
     pc.on_input = typed
-    out = run(actions, op("nhap", **NHAP_NOTEPAD), NOTEPAD)
-    assert out.trang_thai == "ok" and out.hop_thoai == []
-    assert out.cua_so == "Xin chao - Notepad"
+    out = run(actions, op("type", **NHAP_NOTEPAD), NOTEPAD)
+    assert out.status == "ok" and out.dialogs == []
+    assert out.window == "Xin chao - Notepad"
 
 
 # --- §5: read back inside the field ---------------------------------------------------------
@@ -471,8 +511,8 @@ def test_editing_area_is_read_from_the_point_down(env):
     import executor.actions as a
     pc, models, actions = env
     models.kind, models.field = "document_area", "Xin chao"
-    out = run(actions, op("nhap", dich={"mo_ta": "vùng soạn thảo"}, gia_tri="Xin chao"))
-    assert out.doc_lai == "Xin chao"
+    out = run(actions, op("type", target={"description": "vùng soạn thảo"}, value="Xin chao"))
+    assert out.read_back == "Xin chao"
     assert any(p == a.DOC_TEXT_PROMPT[:40] for _, p in models.calls)
 
 
@@ -489,8 +529,8 @@ def test_bordered_field_is_read_inside_its_box(env):
     form = buf.getvalue()
     pc.frame_for = lambda region: form                        # every full screenshot
     models.field = "0312345678"
-    out = run(actions, op("nhap", gia_tri="0312345678"))
-    assert out.doc_lai == "0312345678"
+    out = run(actions, op("type", value="0312345678"))
+    assert out.read_back == "0312345678"
     regions = [a["region"] for t, a in pc.calls if t == "screenshot" and a.get("region")]
     x, y, w, h = regions[-1]                  # the read-back capture: the field's inside
     assert 600 <= x <= 606 and 510 <= y <= 516 and 740 <= w <= 750 and 50 <= h <= 60
@@ -498,15 +538,15 @@ def test_bordered_field_is_read_inside_its_box(env):
 
 # --- §3: mo_cua_so -------------------------------------------------------------------------
 
-MO = dict(dich={"mo_ta": "cửa sổ Untitled - Notepad", "cua_so": "Untitled - Notepad"},
-          tuy_chon={"tien_trinh": ["notepad.exe"], "cho_s": 5}, het_han_s=30, chup="sau")
+MO = dict(target={"description": "cửa sổ Untitled - Notepad", "window": "Untitled - Notepad"},
+          options={"processes": ["notepad.exe"], "wait_s": 5}, timeout_s=30, capture="after")
 
 
 def test_open_window_already_in_front_touches_nothing(env):
     pc, models, actions = env
     models.title, models.app = "Untitled", "Notepad"
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "ok" and out.cua_so == "Untitled - Notepad"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "ok" and out.window == "Untitled - Notepad"
     assert pc.inputs() == [] and not actions.d.touched and out.frame_after
 
 
@@ -524,8 +564,8 @@ def test_open_window_from_its_taskbar_button(env):
     models.title, models.app = "Untitled", "Notepad"
     models.icon = "4"                          # the model picks the 4th icon
     models.preview = "Untitled - Notepad"
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "ok" and out.cua_so == "Untitled - Notepad"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "ok" and out.window == "Untitled - Notepad"
     moves = [a for t, a in pc.calls if t == "move"]
     clicks = [a for t, a in pc.calls if t == "click"]
     assert len(moves) == 1 and abs(moves[0]["x"] - 965 * 1.5) <= 3
@@ -542,8 +582,8 @@ def test_open_window_hovers_until_the_preview_is_right(env):
     models.title, models.app = "Untitled", "Notepad"
     models.icon = "1"                          # the model picks the 1st icon (wrong)
     models.preview = ["Momo - Brave", "KHONG", "Zalo - Nhóm", "Untitled - Notepad"]
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "ok"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "ok"
     moves = [a["x"] / 1.5 for t, a in pc.calls if t == "move"]
     assert len(moves) == 4 and all(abs(m - x) <= 3 for m, x in zip(moves, [500, 560, 620, 965]))
     clicks = [a for t, a in pc.calls if t == "click"]
@@ -560,8 +600,8 @@ def test_open_window_hovers_only_buttons_of_running_programs(env):
     models.title, models.app = "Untitled", "Notepad"
     models.icon = "0"                          # the model cannot tell
     models.preview = ["Zalo - Nhóm", "Untitled - Notepad"]
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "ok"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "ok"
     moves = [a["x"] / 1.5 for t, a in pc.calls if t == "move"]
     assert len(moves) == 2 and abs(moves[0] - 620) <= 3 and abs(moves[1] - 965) <= 3
 
@@ -575,9 +615,9 @@ def test_open_window_running_with_another_title_is_not_started_again(env):
     models.windows = [BRAVE]
     models.icon = "4"
     models.preview = "Bao cao thang 11.txt - Notepad"
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "khong_thay" and out.loi["ma"] == "khong_co_cua_so_duoc_phep"
-    assert pc.inputs() == [] and "Bao cao" in out.loi["mo_ta"]    # hovered only
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "not_found" and out.error["code"] == "no_allowed_window"
+    assert pc.inputs() == [] and "Bao cao" in out.error["message"]    # hovered only
 
 
 def test_a_wrong_pick_of_a_running_button_does_not_stop_the_start(env):
@@ -590,8 +630,8 @@ def test_a_wrong_pick_of_a_running_button_does_not_stop_the_start(env):
     models.title, models.app = "Untitled", "Notepad"
     models.icon = "4"
     models.preview = "youtube.com - Google Chrome"
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "ok"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "ok"
     assert ("hotkey", {"combo": "win+r"}) in pc.inputs()
     assert not [a for t, a in pc.calls if t == "click"]      # the browser was never clicked
 
@@ -607,8 +647,8 @@ def test_open_window_starts_notepad_with_win_r(env):
     models.windows = [BRAVE, RUN_BOX]
     models.title, models.app = "Untitled", "Notepad"
     models.icon = "4"                          # Notepad's pinned icon
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "ok" and out.cua_so == "Untitled - Notepad"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "ok" and out.window == "Untitled - Notepad"
     assert pc.inputs() == [("hotkey", {"combo": "win+r"}), ("hotkey", {"combo": "ctrl+a"}),
                            ("type", {"text": "notepad"}), ("key", {"name": "enter"})]
     assert actions.d.touched
@@ -625,10 +665,10 @@ def test_open_window_starts_what_mo_app_says_not_what_the_server_says(env, monke
     models.windows = [BRAVE, RUN_BOX]
     models.title, models.app = "Tờ khai nhập khẩu", "ECUS5"
     models.run_text = "C:\\ECUS5\\ECUS5VNACCS.exe"           # the model drops the quotes
-    msg = op("mo_cua_so", dich={"cua_so": "Tờ khai nhập khẩu"},
-             tuy_chon={"tien_trinh": ["ECUS5VNACCS.exe"]}, het_han_s=30)
+    msg = op("open_window", target={"window": "Tờ khai nhập khẩu"},
+             options={"processes": ["ECUS5VNACCS.exe"]}, timeout_s=30)
     out = run(actions, msg)
-    assert out.trang_thai == "ok"
+    assert out.status == "ok"
     assert pc.typed() == '"C:\\ECUS5\\ECUS5VNACCS.exe"'
 
 
@@ -637,9 +677,9 @@ def test_open_window_does_not_start_a_program_outside_mo_app(env):
     pc, models, actions = env
     pc.frame_for = lambda region: desktop()
     models.windows = [BRAVE]
-    msg = op("mo_cua_so", dich={"cua_so": "Zalo"}, tuy_chon={"tien_trinh": ["zalo.exe"]})
+    msg = op("open_window", target={"window": "Zalo"}, options={"processes": ["zalo.exe"]})
     out = run(actions, msg, ["Zalo"])
-    assert out.trang_thai == "khong_thay" and out.loi["ma"] == "khong_co_trong_danh_sach"
+    assert out.status == "not_found" and out.error["code"] == "not_in_allowlist"
     assert pc.inputs() == [] and not actions.d.touched
 
 
@@ -650,8 +690,8 @@ def test_nothing_is_typed_when_the_run_box_does_not_show(env):
     pc, models, actions = env
     pc.frame_for = lambda region: desktop()
     models.title, models.app = BRAVE[0], BRAVE[2]        # the browser stays in front
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "khong_lam_duoc" and out.loi["ma"] == "khong_mo_duoc_hop_run"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "failed" and out.error["code"] == "run_box_failed"
     assert pc.inputs() == [("hotkey", {"combo": "win+r"})]
 
 
@@ -661,16 +701,16 @@ def test_enter_is_not_pressed_when_the_run_box_shows_something_else(env):
     pc.frame_for = lambda region: desktop()
     models.windows = [BRAVE, RUN_BOX]
     models.run_text = "cmd /c notepad"
-    out = run(actions, op("mo_cua_so", **MO), NOTEPAD)
-    assert out.trang_thai == "khong_lam_duoc" and out.loi["ma"] == "lenh_run_khong_khop"
+    out = run(actions, op("open_window", **MO), NOTEPAD)
+    assert out.status == "failed" and out.error["code"] == "run_command_mismatch"
     assert pc.inputs()[-1] == ("key", {"name": "esc"})
     assert ("key", {"name": "enter"}) not in pc.inputs()
 
 
 def test_win_key_from_the_server_is_still_refused(env):
     pc, models, actions = env
-    out = run(actions, op("phim", dich={}, gia_tri="win+r"))
-    assert out.trang_thai == "khong_ho_tro" and pc.calls == []
+    out = run(actions, op("key", target={}, value="win+r"))
+    assert out.status == "unsupported" and pc.calls == []
 
 
 def test_same_command_and_parse_apps():

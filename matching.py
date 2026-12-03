@@ -14,17 +14,20 @@ from difflib import SequenceMatcher
 
 
 def _norm(s: str) -> str:
-    """Lowercase, strip Vietnamese accents (đ->d), collapse spaces ('Truong' ==
-    'Trường'), for comparisons where accents must not matter."""
-    s = (s or "").replace("đ", "d").replace("Đ", "D")
-    s = unicodedata.normalize("NFKD", s)
+    """Fold for comparisons where accents and widths must not matter, the same steps
+    as AgentOffice's compare.window_matches (protocol v2 §9): NFKC (full / half width
+    as one: 'ＡＢＣ' == 'ABC', 'ｶﾀｶﾅ' == 'カタカナ'), drop every combining mark (Vietnamese
+    accents; Japanese ゛゜: 'ガ' -> 'カ'), đ -> d, lower case, collapse spaces."""
+    s = unicodedata.normalize("NFKC", s or "")
+    s = unicodedata.normalize("NFD", s)
     s = "".join(c for c in s if not unicodedata.combining(c))
+    s = s.replace("đ", "d").replace("Đ", "D")
     return " ".join(s.lower().split())
 
 
 def _words(s: str) -> list:
-    """Case-folded whole words, accents kept."""
-    return re.findall(r"\w+", unicodedata.normalize("NFC", s or "").casefold())
+    """Case-folded whole words, accents kept, full / half width as one (NFKC)."""
+    return re.findall(r"\w+", unicodedata.normalize("NFKC", s or "").casefold())
 
 
 def _seq_at(needle: list, hay: list) -> int:
@@ -61,6 +64,18 @@ def loosely_contains(expected: str, text: str) -> bool:
 
 
 WINDOW_SUBSTRING_MIN = 12   # protocol §4.3: shorter entries must match the whole title
+WILDCARD_FIXED_MIN = 4      # a pattern must keep this much fixed text ("*" alone: no)
+
+
+def wildcard_match(pattern: str, text: str) -> bool:
+    """`pattern` (folded, "*" = any text, possibly none) matches the whole folded
+    `text`. A pattern with less than 4 fixed characters matches nothing, so "*"
+    can never allow every window."""
+    fixed = pattern.replace("*", "")
+    if len(fixed.strip()) < WILDCARD_FIXED_MIN:
+        return False
+    rx = ".*".join(re.escape(part) for part in pattern.split("*"))
+    return re.fullmatch(rx, text) is not None
 
 
 def window_allowed(title: str | None, allowed: list) -> str | None:
@@ -70,7 +85,7 @@ def window_allowed(title: str | None, allowed: list) -> str | None:
     characters or more - when the title contains it (a near spelling of a misread
     letter allowed). So "Thông báo" matches only a dialog titled exactly that, not
     "Thông báo cập nhật Windows"; "Tờ khai nhập khẩu" matches "Tờ khai nhập khẩu
-    - 1234"."""
+    - 1234". An entry with "*" is a pattern over the whole title ("* - Notepad")."""
     have = _norm(title or "")
     if not have:
         return None
@@ -78,6 +93,14 @@ def window_allowed(title: str | None, allowed: list) -> str | None:
         if not isinstance(entry, str) or not entry.strip():
             continue
         want = _norm(entry)
+        if "*" in want:
+            # A pattern (AgentOffice, 2026-12-01): "*" = any text, e.g. "* - Notepad"
+            # = any title ending in " - Notepad" (Windows 11 Notepad names its tab
+            # after the first line). Folded like the title; the fixed parts must be
+            # there exactly.
+            if wildcard_match(want, have):
+                return entry
+            continue
         if have == want or SequenceMatcher(None, want, have).ratio() >= _LOOSE_MIN:
             return entry
         if len(want) >= WINDOW_SUBSTRING_MIN and loosely_contains(entry, title):

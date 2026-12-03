@@ -12,8 +12,10 @@ import unicodedata
 
 from screen import DeviceError
 
-# The device takes one chunk of at most 60 UTF-8 bytes per `type` call (AI_TYPE_MAX).
-TYPE_MAX_BYTES = 60
+# The device takes at most 60 UTF-8 bytes per `type` call (AI_TYPE_MAX) and types
+# ~120-180 ms a key (slow enough for the input method): 30 bytes keep a call short.
+TYPE_MAX_BYTES = 30
+TYPE_S_PER_BYTE = 0.4      # generous: Vietnamese letters add mark / tone keys
 _JOINERS = {"‍", "️"}
 
 
@@ -70,7 +72,8 @@ class InputMixin:
             if not chunk:
                 continue
             try:
-                await self.call("type", {"text": chunk})
+                await self.call("type", {"text": chunk},
+                                timeout=3 + TYPE_S_PER_BYTE * len(chunk.encode("utf-8")))
             except DeviceError as e:
                 if "cannot type" in str(e):
                     raise CannotType(str(e)) from None

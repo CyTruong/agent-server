@@ -36,10 +36,10 @@ def _open(req: urllib.request.Request, ctx: ssl.SSLContext | None) -> dict:
         return json.loads(resp.read().decode("utf-8") or "{}")
 
 
-def pair(server: str, ma_ghep: str, ten_may: str, ctx: ssl.SSLContext | None = None) -> dict:
-    """POST /api/v1/executors/pair. Returns {may_id, khoa_may, ws_url}."""
-    body = json.dumps({"ma_ghep": ma_ghep, "ten_may": ten_may,
-                       "phien_ban": EXECUTOR_VERSION}).encode("utf-8")
+def pair(server: str, pair_code: str, machine_name: str, ctx: ssl.SSLContext | None = None) -> dict:
+    """POST /api/v1/executors/pair. Returns {machine_id, machine_key, ws_url}."""
+    body = json.dumps({"pair_code": pair_code, "machine_name": machine_name,
+                       "version": EXECUTOR_VERSION}).encode("utf-8")
     req = urllib.request.Request(f"{server.rstrip('/')}/api/v1/executors/pair", data=body,
                                  headers={"Content-Type": "application/json"}, method="POST")
     try:
@@ -47,7 +47,7 @@ def pair(server: str, ma_ghep: str, ten_may: str, ctx: ssl.SSLContext | None = N
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")[:300]
         raise RuntimeError(f"ghép máy thất bại: HTTP {e.code} {detail}") from None
-    missing = [k for k in ("may_id", "khoa_may", "ws_url") if not answer.get(k)]
+    missing = [k for k in ("machine_id", "machine_key", "ws_url") if not answer.get(k)]
     if missing:
         raise RuntimeError(f"câu trả lời ghép máy thiếu {missing}")
     return answer
@@ -60,37 +60,39 @@ def _multipart(field: str, filename: str, mime: str, data: bytes) -> tuple[bytes
     return head + data + f"\r\n--{boundary}--\r\n".encode("ascii"), boundary
 
 
-def upload_image_sync(entry: dict, ctx: ssl.SSLContext | None, phien_id: str, op_id: str,
-                      vai: str, data: bytes) -> str:
+def upload_image_sync(entry: dict, ctx: ssl.SSLContext | None, session_id: str, op_id: str,
+                      role: str, data: bytes) -> str:
+    """POST /api/v1/executors/screenshots?session_id=&operation_id=&role=before|after,
+    multipart field "file". Returns the screenshot_id."""
     if len(data) > IMAGE_MAX:
         raise ValueError(f"ảnh {len(data)} byte vượt 3 MB")
     mime = image_mime(data)
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(mime, "bin")
-    body, boundary = _multipart("tep", f"{vai}.{ext}", mime, data)
-    query = urllib.parse.urlencode({"phien_id": phien_id, "thao_tac_id": op_id, "vai": vai})
+    body, boundary = _multipart("file", f"{role}.{ext}", mime, data)
+    query = urllib.parse.urlencode({"session_id": session_id, "operation_id": op_id, "role": role})
     req = urllib.request.Request(
-        f"{api_base(entry)}/api/v1/executors/anh?{query}", data=body, method="POST",
-        headers={"Authorization": f"Bearer {entry['khoa_may']}",
+        f"{api_base(entry)}/api/v1/executors/screenshots?{query}", data=body, method="POST",
+        headers={"Authorization": f"Bearer {entry['machine_key']}",
                  "Content-Type": f"multipart/form-data; boundary={boundary}"})
-    anh_id = _open(req, ctx).get("anh_id")
-    if not anh_id:
-        raise RuntimeError("server không trả anh_id")
-    return str(anh_id)
+    shot_id = _open(req, ctx).get("screenshot_id")
+    if not shot_id:
+        raise RuntimeError("server không trả screenshot_id")
+    return str(shot_id)
 
 
 def uploader(entry: dict, ctx: ssl.SSLContext | None):
-    """Async upload(phien_id, op_id, vai, data) -> anh_id, retried twice."""
-    async def upload(phien_id: str, op_id: str, vai: str, data: bytes) -> str:
+    """Async upload(session_id, op_id, role, data) -> screenshot_id, retried twice."""
+    async def upload(session_id: str, op_id: str, role: str, data: bytes) -> str:
         last = None
         for attempt in range(UPLOAD_RETRIES + 1):
             try:
-                return await asyncio.to_thread(upload_image_sync, entry, ctx, phien_id, op_id,
-                                               vai, data)
+                return await asyncio.to_thread(upload_image_sync, entry, ctx, session_id, op_id,
+                                               role, data)
             except ValueError:
                 raise
             except Exception as e:  # noqa: BLE001
                 last = e
-                log(f"tải ảnh '{vai}' lỗi (lần {attempt + 1}): {type(e).__name__}")
+                log(f"tải ảnh '{role}' lỗi (lần {attempt + 1}): {type(e).__name__}")
                 await asyncio.sleep(1 + attempt)
         raise RuntimeError(f"tải ảnh thất bại: {type(last).__name__}: {last}")
     return upload

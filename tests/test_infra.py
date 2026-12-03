@@ -97,7 +97,7 @@ def test_device_call_is_addressed(relay):
 
 # --- key store ------------------------------------------------------------------------------
 
-ANSWER = {"may_id": "M1", "khoa_may": "ex_secret", "ws_url": "wss://office/ws"}
+ANSWER = {"machine_id": "M1", "machine_key": "ex_secret", "ws_url": "wss://office/ws"}
 
 
 def test_key_store_round_trip(tmp_path):
@@ -105,13 +105,13 @@ def test_key_store_round_trip(tmp_path):
     assert store.devices() == {}
     store.add("pc-a", ANSWER, "https://office/", "May-01")
     entry = store.devices()["pc-a"]
-    assert entry["may_id"] == "M1" and entry["server"] == "https://office"
+    assert entry["machine_id"] == "M1" and entry["server"] == "https://office"
     if os.name == "posix":
         assert (os.stat(store.path).st_mode & 0o777) == 0o600
     with pytest.raises(ValueError):
         store.add("pc-b", ANSWER, "https://office", "May-02")     # same machine twice
     with pytest.raises(ValueError):
-        store.add("bad id!", {**ANSWER, "may_id": "M2"}, "https://office", "x")
+        store.add("bad id!", {**ANSWER, "machine_id": "M2"}, "https://office", "x")
     assert store.remove("pc-a") and not store.remove("pc-a")
 
 
@@ -125,6 +125,18 @@ def test_cli_list_and_unpair(tmp_path, monkeypatch, capsys):
     agent.main(["unpair", "pc-a"])
     assert KeyStore(path).devices() == {}
 
+
+
+def test_keystore_reads_a_file_written_before_v2(tmp_path):
+    """Keys stored under the v1 names stay usable: no new pairing for protocol v2."""
+    import json
+    path = tmp_path / "keys.json"
+    path.write_text(json.dumps({"devices": {"pc-a": {
+        "may_id": "M1", "khoa_may": "ex_secret", "ws_url": "wss://office/ws",
+        "server": "https://office", "ten_may": "May-01", "paired_at": 1}}}), encoding="utf-8")
+    entry = KeyStore(path).devices()["pc-a"]
+    assert entry["machine_id"] == "M1" and entry["machine_key"] == "ex_secret"
+    assert entry["machine_name"] == "May-01" and "khoa_may" not in entry
 
 # --- hub -------------------------------------------------------------------------------------
 
@@ -165,7 +177,7 @@ def test_hub_learns_screen_sizes_before_greeting(relay):
         return {"ok": True, "result": {"detail": "aishot"}}
     relay.call_device = call_device
     entry = {**ANSWER, "server": "https://office"}
-    hub = ExecutorHub(relay, {"pc-a": entry, "pc-b": {**entry, "may_id": "m2"}}, None)
+    hub = ExecutorHub(relay, {"pc-a": entry, "pc-b": {**entry, "machine_id": "m2"}}, None)
     asyncio.run(hub.learn_screens())
-    assert hub.sessions["pc-a"].hello()["man_hinh"] == {"rong": 1366, "cao": 1080, "ti_le": None}
-    assert hub.sessions["pc-b"].hello()["man_hinh"] is None
+    assert hub.sessions["pc-a"].hello()["screen"] == {"width": 1366, "height": 1080}
+    assert not hub.sessions["pc-b"].screen_known

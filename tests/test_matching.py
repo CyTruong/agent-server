@@ -59,6 +59,18 @@ def test_window_allowed_follows_protocol_4_3():
     assert window_allowed("Notepad", ["Untitled - Notepad"]) is None
 
 
+def test_window_pattern_with_a_star():
+    """AgentOffice's "* - Notepad" (live 2026-12-01): any title ending in " - Notepad"."""
+    allowed = ["Untitled - Notepad", "* - Notepad"]
+    assert window_allowed("xin chào cy - Notepad", allowed) == "* - Notepad"
+    assert window_allowed("*Xin chao tu AgentOffice - Notepad", allowed) == "* - Notepad"
+    assert window_allowed("Notepad++", allowed) is None
+    assert window_allowed("Ghi chú - Notepad - Brave", allowed) is None      # must END with it
+    assert window_allowed("office.vhebuy.com/w/x - Microsoft Edge", allowed) is None
+    assert window_allowed("Tờ khai 1234 - ECUS5", ["Tờ khai * - ECUS5"]) == "Tờ khai * - ECUS5"
+    assert window_allowed("anything", ["*"]) is None and window_allowed("ab", ["*ab*"]) is None
+
+
 def test_field_box_finds_the_border_and_ignores_text():
     import io
 
@@ -83,3 +95,14 @@ def test_value_in_keeps_accents():
     assert not value_in("Tâm", "Tám")
     assert value_in("A11", "A11 - Nhập kinh doanh")
     assert not value_in("A11", None)
+
+
+@pytest.mark.parametrize("title, allowed", [
+    ("ＡＢＣ 確認 - Notepad", ["ABC 確認 - Notepad"]),          # full width = ASCII
+    ("ｶﾀｶﾅ入力", ["カタカナ入力"]),                              # half-width katakana
+    ("ガイド", ["カイド"]),                                      # ゛ dropped like an accent
+    ("Tờ khai nhập khẩu", ["To khai nhap khau"]),
+])
+def test_window_titles_fold_like_agentoffice(title, allowed):
+    """Protocol v2 §9: NFKC, then marks dropped, đ -> d, lower case, spaces."""
+    assert window_allowed(title, allowed)

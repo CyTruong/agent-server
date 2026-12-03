@@ -9,7 +9,7 @@ tick, bam, phim, doc, cho, chup) and reports what it saw. Protocol:
 docs/EXECUTOR_PROTOCOL.md. Settings: .env.example.
 
     python agent.py                               run every paired device
-    python agent.py pair <device_id> <ma_ghep> [--ten TEN] [--server URL]
+    python agent.py pair <device_id> <pair_code> [--ten TEN] [--server URL]
     python agent.py list
     python agent.py check                          models reachable + a pointing test
     python agent.py unpair <device_id>
@@ -139,14 +139,14 @@ def cmd_run(store: KeyStore) -> None:
         raise SystemExit("Thiếu RELAY_URL hoặc AGENT_TOKEN trong .env")
     devices = store.devices()
     if not devices:
-        raise SystemExit("Chưa ghép máy nào: python agent.py pair <device_id> <ma_ghep>")
+        raise SystemExit("Chưa ghép máy nào: python agent.py pair <device_id> <pair_code>")
 
     async def main():
         hub = ExecutorHub(RelayClient(RELAY_URL, AGENT_TOKEN, CA_FILE), devices, office_ssl())
         print(f"[agent] relay={RELAY_URL}")
         await check_models()
         for device_id, entry in devices.items():
-            print(f"[agent] máy '{device_id}' -> may_id {entry['may_id']} ({entry['ws_url']})")
+            print(f"[agent] máy '{device_id}' -> machine_id {entry['machine_id']} ({entry['ws_url']})")
         await hub.run()
 
     asyncio.run(main())
@@ -158,9 +158,9 @@ def cmd_pair(store: KeyStore, args) -> None:
     server = args.server or OFFICE_URL
     if not server:
         raise SystemExit("Cần --server https://... hoặc OFFICE_URL trong .env")
-    answer = pair(server, args.ma_ghep, args.ten or args.device_id, office_ssl())
+    answer = pair(server, args.pair_code, args.ten or args.device_id, office_ssl())
     entry = store.add(args.device_id, answer, server, args.ten or args.device_id)
-    print(f"Đã ghép '{args.device_id}': may_id {entry['may_id']}, ws {entry['ws_url']}")
+    print(f"Đã ghép '{args.device_id}': machine_id {entry['machine_id']}, ws {entry['ws_url']}")
     print(f"Khoá máy lưu ở {store.path} (chỉ chủ sở hữu đọc được).")
 
 
@@ -169,7 +169,7 @@ def cmd_list(store: KeyStore) -> None:
     if not devices:
         print("Chưa ghép máy nào.")
     for device_id, entry in devices.items():
-        print(f"{device_id}\tmay_id={entry['may_id']}\tten={entry.get('ten_may', '')}\t"
+        print(f"{device_id}\tmachine_id={entry['machine_id']}\tten={entry.get('machine_name', '')}\t"
               f"ws={entry['ws_url']}")
 
 
@@ -184,7 +184,7 @@ def main(argv=None) -> None:
     sub.add_parser("run", help="chạy (mặc định)")
     p = sub.add_parser("pair", help="ghép một thiết bị với AgentOffice bằng mã ghép")
     p.add_argument("device_id", help="id của thiết bị trong relay (DEVICES=id:token)")
-    p.add_argument("ma_ghep", help="mã ghép 8 ký tự tạo trên trang 'Máy thực thi'")
+    p.add_argument("pair_code", help="mã ghép 8 ký tự tạo trên trang 'Máy thực thi'")
     p.add_argument("--ten", help="tên máy hiện trên AgentOffice (mặc định = device_id)")
     p.add_argument("--server", help="https://... của AgentOffice (mặc định OFFICE_URL)")
     sub.add_parser("list", help="liệt kê các máy đã ghép")
