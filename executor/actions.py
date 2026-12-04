@@ -42,9 +42,9 @@ from imaging import (
 from matching import _norm, loosely_contains, value_in, window_allowed
 from regions import around
 from screen import DeviceError
-from typing_input import CannotType, split_for_type
+from typing_input import split_for_type
 
-from .protocol import ENCODINGS, JAPANESE, NEEDS_TARGET, SKILLS, Operation, error
+from .protocol import ENCODINGS, NEEDS_TARGET, SKILLS, Operation, error
 from .window import (
     DIALOG_BODY_PROMPT,
     TASKBAR_TOP,
@@ -259,11 +259,6 @@ class Actions:
             out.fail("timeout", "timeout", f"over {op.timeout_s:g} s")
         except ActionStop as stop:
             out.fail(stop.status, stop.code, stop.text)
-        except CannotType as e:
-            # The device's typing mode cannot type this text (set on its web page:
-            # Telex / VNI / ASCII). It refused the whole chunk: nothing of it typed.
-            out.fail("failed", "value",
-                     f"the device cannot type this value in its typing mode ({e})"[:300])
         except DeviceError as e:
             out.fail("device_error", "device_error", str(e))
         finally:
@@ -298,12 +293,6 @@ class Actions:
             if opt.get("encoding", "unicode") not in ENCODINGS:
                 raise ActionStop("unsupported", "encoding",
                                  f"encoding '{opt.get('encoding')}' is not supported (unicode only)")
-            jp = JAPANESE.search(value)
-            if jp:
-                # Japanese needs the PC's Japanese IME (or a paste): not done yet.
-                raise ActionStop("failed", "value",
-                                 f"this machine cannot type Japanese yet: '{jp.group()}' "
-                                 f"(U+{ord(jp.group()):04X})")
             try:
                 split_for_type(value)
             except ValueError as e:

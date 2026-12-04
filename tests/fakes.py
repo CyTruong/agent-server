@@ -59,6 +59,8 @@ class FakePC:
         self.frame_for = None         # callable(region) -> JPEG of a full screenshot
         self.last_move = None         # where the mouse was last moved to
         self.pasted = []              # text that reached the software
+        self.clipboard = ""           # what the PC agent put on the clipboard
+        self.clip_short = 0           # characters the clipboard "loses" (a failing PC)
         self.refuse = {}              # tool -> error the device answers with (ok=false)
         self._waiter = None
 
@@ -87,10 +89,16 @@ class FakePC:
             self.last_move = (args["x"], args["y"])
         elif tool == "clip_clear":
             detail = "clip cleared" if self.clip_supported else "lệnh lạ: clip"
+            if self.clip_supported:
+                self.clipboard = ""
+        elif tool == "clip_set" and tool not in self.refuse:
+            self.clipboard = (self.clipboard if args.get("append") else "") + args["text"]
+            held = len(self.clipboard.encode("utf-16-le")) // 2 - self.clip_short
+            detail = f"clip ok n={held}"
         if tool in self.refuse:                     # the device answers ok=false
             return {"ok": False, "error": self.refuse[tool]}
-        if tool == "type":                          # the device types it key by key
-            self.pasted.append(args["text"])
+        if tool == "hotkey" and args.get("combo") == "ctrl+v":   # the paste
+            self.pasted.append(self.clipboard)
         if tool in INPUT_TOOLS and self.on_input:
             self.on_input(tool, args)
         return {"ok": True, "result": {"detail": detail}}
@@ -99,7 +107,7 @@ class FakePC:
         return [c for c in self.calls if c[0] in INPUT_TOOLS]
 
     def typed(self):
-        """What the device typed into the software."""
+        """What was pasted into the software."""
         return "".join(self.pasted)
 
 

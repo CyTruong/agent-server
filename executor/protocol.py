@@ -3,7 +3,6 @@ docs/EXECUTOR_PROTOCOL.md with every wire name in English;
 docs/executor-protocol.schema.json). Pure data, no I/O."""
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,12 +24,6 @@ TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 30, 1, 300
 CAPTURE_VALUES = ("before_after", "after", "none")
 RESEND_AFTER_S = 10   # a result without `ack` is sent again after this long
 MAX_MESSAGE = 256 * 1024
-
-# Characters a `type` / `select` value may hold that this machine cannot type yet:
-# Japanese (CJK symbols and kana, kanji, full-width forms; docs/linux-agent-protocol-v2.md §8).
-JAPANESE = re.compile("[　-ヿㇰ-ㇿ㐀-䶿一-鿿豈-﫿"
-                      "！-ﾟ￠-￦]")
-
 
 class ProtocolError(ValueError):
     """A message that cannot be answered (no id to answer to)."""

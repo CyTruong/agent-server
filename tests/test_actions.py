@@ -25,18 +25,19 @@ def run(actions, msg, allowed=ALLOWED):
 
 # --- nhap ---------------------------------------------------------------------
 
-def test_nhap_clicks_types_and_reads_back(env):
+def test_nhap_clicks_pastes_and_reads_back(env):
     pc, models, actions = env
     models.field = "Công ty TNHH Thương mại An Phát"
     out = run(actions, op("type", value="Công ty TNHH Thương mại An Phát"))
     assert out.status == "ok"
-    # Every input is the device's (BLE HID): click, Ctrl+A, then the text typed key by
-    # key (the device turns Vietnamese into Telex/VNI keys). No clipboard.
+    # The device's mouse / keys (BLE HID): click, Ctrl+A, Ctrl+V. The text goes in by
+    # paste (2026-12-04): put on the clipboard by the PC agent, emptied right after.
     assert pc.inputs() == [("click", {"x": 960, "y": 540, "button": 1}),   # 640,360 on 1280x720
                            ("hotkey", {"combo": "ctrl+a"}),
-                           ("type", {"text": "Công ty TNHH Thương mại "}),    # ≤ 30 bytes,
-                           ("type", {"text": "An Phát"})]                     # cut between words
-    assert not any(t.startswith("clip") for t, _ in pc.calls)
+                           ("hotkey", {"combo": "ctrl+v"})]
+    clip = [(t, a) for t, a in pc.calls if t.startswith("clip")]
+    assert clip[0] == ("clip_set", {"text": "Công ty TNHH Thương mại An Phát", "append": False})
+    assert clip[-1] == ("clip_clear", {}) and pc.clipboard == ""
     assert pc.typed() == "Công ty TNHH Thương mại An Phát"
     assert out.read_back == "Công ty TNHH Thương mại An Phát"
     assert out.confidence == 0.9 and out.point == {"x": 960, "y": 540}
@@ -45,15 +46,28 @@ def test_nhap_clicks_types_and_reads_back(env):
     assert actions.d.touched
 
 
-def test_long_value_is_typed_in_chunks_cut_between_words(env):
-    """A Vietnamese word's tone key is typed at its end: a chunk never cuts a word."""
+def test_long_value_goes_to_the_clipboard_in_pieces(env):
+    """The device's command line is short: <= 60 UTF-8 bytes per clip_set, appended;
+    ONE paste of the whole value."""
     pc, models, actions = env
     value = "Địa chỉ: số 12, đường Nguyễn Thị Minh Khai, phường Đa Kao, quận 1, TP. Hồ Chí Minh"
     run(actions, op("type", value=value))
-    chunks = [a["text"] for t, a in pc.calls if t == "type"]
-    assert len(chunks) > 1 and all(len(c.encode()) <= 30 for c in chunks)
-    assert all(c.endswith(" ") for c in chunks[:-1])          # each ends after a word
+    sets = [a for t, a in pc.calls if t == "clip_set"]
+    assert len(sets) > 1 and all(len(a["text"].encode()) <= 60 for a in sets)
+    assert [a["append"] for a in sets] == [False] + [True] * (len(sets) - 1)
+    assert "".join(a["text"] for a in sets) == value
+    assert pc.inputs().count(("hotkey", {"combo": "ctrl+v"})) == 1
     assert pc.typed() == value
+
+
+@pytest.mark.parametrize("value", ["Công ty 東京 A-1", "カタカナ", "ＡＢＣ１２３", "はい", "株式会社𠮷野家"])
+def test_japanese_goes_in_exactly_by_paste(env, value):
+    """Protocol v2 §8: Japanese (kana, kanji, full width, a 4-byte kanji) is pasted
+    exactly, no input method involved."""
+    pc, models, actions = env
+    models.field = value
+    out = run(actions, op("type", value=value))
+    assert out.status == "ok" and pc.typed() == value and out.read_back == value
 
 
 def test_split_for_type():
@@ -63,38 +77,45 @@ def test_split_for_type():
     long_word = "Nghiêng" * 12                                  # one word over a chunk
     parts = split_for_type("a " + long_word + " b")
     assert "".join(parts) == "a " + long_word + " b"
-    assert all(len(x.encode()) <= 30 for x in parts)
+    assert all(len(x.encode()) <= 60 for x in parts)
+    kanji = "東京都千代田区" * 5                                  # no spaces: cut between characters
+    assert "".join(split_for_type(kanji)) == kanji
     text = "  hai  dấu cách  "                                    # spaces kept exactly
     assert "".join(split_for_type(text, 8)) == text
 
 
-def test_text_the_device_cannot_type_is_failed_value(env):
-    """The device's typing mode (its web page) cannot type it, e.g. Vietnamese with
-    mode 'ascii': it refuses the chunk -> failed / value (protocol v2 §8.3), the
-    reason passed on."""
+def test_nothing_is_pasted_unless_the_clipboard_holds_it_all(env):
+    """The PC agent answers how much the clipboard holds: short -> no Ctrl+V, and the
+    clipboard is still emptied."""
     pc, models, actions = env
-    pc.refuse["type"] = "cannot type (ascii): Vietnamese letters need typing mode telex or vni"
+    pc.clip_short = 1
     out = run(actions, op("type", value="Công ty"))
-    assert out.status == "failed" and out.error["code"] == "value"
-    assert "telex or vni" in out.error["message"] and pc.typed() == ""
+    assert out.status == "device_error" and "nothing pasted" in out.error["message"]
+    assert ("hotkey", {"combo": "ctrl+v"}) not in pc.inputs() and pc.typed() == ""
+    assert [t for t, _ in pc.calls if t.startswith("clip")][-1] == "clip_clear"
 
 
-@pytest.mark.parametrize("value, char", [("Công ty 東京 A-1", "東"), ("カタカナ", "カ"),
-                                         ("ＡＢＣ", "Ａ"), ("はい", "は")])
-def test_japanese_is_refused_before_anything_is_touched(env, value, char):
-    """Protocol v2 §8: Japanese may come in `value`; this machine cannot type it yet
-    -> failed / value naming the character, nothing touched, nothing replaced."""
+def test_old_firmware_without_clip_set_is_reported(env):
     pc, models, actions = env
-    out = run(actions, op("type", value=value))
-    assert out.status == "failed" and out.error["code"] == "value"
-    assert f"'{char}'" in out.error["message"] and pc.calls == []
+    pc.refuse["clip_set"] = "tool not allowed: clip_set"
+    out = run(actions, op("type", value="x"))
+    assert out.status == "device_error" and "2026-12-04" in out.error["message"]
+    assert pc.typed() == ""
 
 
-def test_a_device_error_while_typing_stays_loi_thiet_bi(env):
+def test_a_device_error_while_pasting_stays_device_error(env):
     pc, models, actions = env
-    pc.refuse["type"] = "HID queue full"
+    real = pc.call_device
+
+    async def ctrl_v_fails(tool, args, *a, **kw):
+        if tool == "hotkey" and args.get("combo") == "ctrl+v":
+            pc.calls.append((tool, dict(args)))
+            return {"ok": False, "error": "HID queue full"}
+        return await real(tool, args, *a, **kw)
+    pc.call_device = ctrl_v_fails
     out = run(actions, op("type", value="x"))
     assert out.status == "device_error"
+    assert [t for t, _ in pc.calls if t.startswith("clip")][-1] == "clip_clear"
 
 
 def test_empty_value_clears_the_field(env):
@@ -494,7 +515,7 @@ def test_title_change_of_the_same_window_is_not_a_dialog(env):
     models.title, models.app, models.kind = "Untitled", "Notepad", "document_area"
 
     def typed(tool, args):
-        if tool == "type":
+        if tool == "hotkey" and args.get("combo") == "ctrl+v":
             pc.dialog = True
             models.title = "Xin chao"
     pc.on_input = typed
@@ -650,7 +671,7 @@ def test_open_window_starts_notepad_with_win_r(env):
     out = run(actions, op("open_window", **MO), NOTEPAD)
     assert out.status == "ok" and out.window == "Untitled - Notepad"
     assert pc.inputs() == [("hotkey", {"combo": "win+r"}), ("hotkey", {"combo": "ctrl+a"}),
-                           ("type", {"text": "notepad"}), ("key", {"name": "enter"})]
+                           ("hotkey", {"combo": "ctrl+v"}), ("key", {"name": "enter"})]
     assert actions.d.touched
 
 

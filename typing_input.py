@@ -1,48 +1,45 @@
-"""Typing text of any length: the DEVICE types it key by key (BLE HID keyboard).
+"""Entering text of any length: by PASTE (user decision 2026-12-04).
 
-Nothing goes through the PC clipboard. The device turns Vietnamese letters into the
-keys of the PC's input method (Unikey / EVKey) in the mode set on its web page (Telex
-or VNI; "ascii" = no input method, Vietnamese refused): see the firmware's
-components/ble_hid/src/vn_keys.c. The tone key of a Vietnamese word is typed at the END
-of the word, so a word is never cut between two `type` calls (unless one word alone
-is longer than a chunk).
+The PC agent puts the text on the PC clipboard (`clip_set`, pieces of <= 60 UTF-8
+bytes: the device's command line is short), answers with the length it holds, and
+the DEVICE's keyboard presses Ctrl+V (BLE HID, through the guard like any key). The
+clipboard is emptied right after. Any Unicode goes in exactly: Vietnamese, Japanese
+kana and kanji, full-width forms - no input method (Unikey / IME) is involved.
 """
+import asyncio
 import re
 import unicodedata
 
+from agent_log import log
 from screen import DeviceError
 
-# The device takes at most 60 UTF-8 bytes per `type` call (AI_TYPE_MAX) and types
-# ~120-180 ms a key (slow enough for the input method): 30 bytes keep a call short.
-TYPE_MAX_BYTES = 30
-TYPE_S_PER_BYTE = 0.4      # generous: Vietnamese letters add mark / tone keys
+CLIP_MAX_BYTES = 60        # firmware AI_CLIP_MAX: UTF-8 bytes per clip_set call
+CLIP_TIMEOUT_S = 8         # one clip_set: the PC agent checks the clipboard holds it
+PASTE_SETTLE_S = 0.4       # the app reads the clipboard after Ctrl+V: then it is emptied
 _JOINERS = {"‍", "️"}
-
-
-class CannotType(DeviceError):
-    """The device refused the text: a character its typing mode cannot type
-    (Vietnamese with mode ascii, a symbol outside ASCII and Vietnamese)."""
+_CLIP_OK = re.compile(r"clip ok n=(\d+)")
 
 
 def _split_long_word(word: str, max_bytes: int) -> list[str]:
     """A single word longer than a chunk, cut between characters (never before a
     combining mark or emoji joiner)."""
     out, cur = [], ""
-    for i, ch in enumerate(word):
+    for ch in word:
         stays = cur and (unicodedata.combining(ch) or ch in _JOINERS or cur[-1] in _JOINERS)
         if cur and len((cur + ch).encode("utf-8")) > max_bytes and not stays:
             out.append(cur)
             cur = ""
         cur += ch
     if len(cur.encode("utf-8")) > max_bytes:
-        raise ValueError("không có điểm cắt an toàn")
+        raise ValueError("no safe place to cut the value")
     return out + [cur]
 
 
-def split_for_type(text: str, max_bytes: int = TYPE_MAX_BYTES) -> list[str]:
-    """Cut text (NFC) into chunks of at most max_bytes UTF-8 bytes at word boundaries
-    (a word keeps the spaces after it), which typed one after another reproduce it
-    exactly. Raises ValueError if no safe cut exists."""
+def split_for_type(text: str, max_bytes: int = CLIP_MAX_BYTES) -> list[str]:
+    """Cut text (NFC) into chunks of at most max_bytes UTF-8 bytes, at word
+    boundaries when it can (a word keeps the spaces after it), else between
+    characters; joined they give the text back exactly. Raises ValueError if no
+    safe cut exists."""
     text = unicodedata.normalize("NFC", text)
     chunks, cur = [], ""
     for token in re.findall(r"\S+\s*|\s+", text):
@@ -62,19 +59,42 @@ def split_for_type(text: str, max_bytes: int = TYPE_MAX_BYTES) -> list[str]:
     return chunks
 
 
+def utf16_len(text: str) -> int:
+    """Length as the PC (.NET) counts it."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 class InputMixin:
-    """Needs self.call(tool, args) (one device call, never retried)."""
+    """Needs self.call(tool, args) (one device call, never retried) and
+    self.clear_clipboard()."""
 
     async def type_text(self, text: str) -> None:
-        """Type a single line of text at the focus, key by key on the device. Stops
-        at the first failing call: the caller must not press Enter on half a value."""
-        for chunk in split_for_type(text):
-            if not chunk:
-                continue
-            try:
-                await self.call("type", {"text": chunk},
-                                timeout=3 + TYPE_S_PER_BYTE * len(chunk.encode("utf-8")))
-            except DeviceError as e:
-                if "cannot type" in str(e):
-                    raise CannotType(str(e)) from None
-                raise
+        """Enter one line of text at the focus by paste. Nothing is pasted unless the
+        whole text is on the clipboard (checked by its length); the caller must not
+        press Enter on half a value. The clipboard is emptied afterwards, also when
+        something failed."""
+        text = unicodedata.normalize("NFC", text)
+        chunks = [c for c in split_for_type(text) if c]
+        if not chunks:
+            return
+        try:
+            held = None
+            for i, chunk in enumerate(chunks):
+                try:
+                    detail = await self.call("clip_set", {"text": chunk, "append": i > 0},
+                                             timeout=CLIP_TIMEOUT_S)
+                except DeviceError as e:
+                    if "not allowed" in str(e) or "không rõ" in str(e) or "chỉ còn" in str(e):
+                        raise DeviceError("the device firmware / PC agent cannot put text on "
+                                          "the clipboard (needs the 2026-12-04 versions)") from None
+                    raise
+                m = _CLIP_OK.search(detail or "")
+                held = int(m.group(1)) if m else None
+            if held != utf16_len(text):
+                raise DeviceError(f"the clipboard holds {held} characters, not "
+                                  f"{utf16_len(text)}: nothing pasted")
+            await self.call("hotkey", {"combo": "ctrl+v"})
+            await asyncio.sleep(PASTE_SETTLE_S)
+        finally:
+            if not await self.clear_clipboard():
+                log("không xoá được clipboard sau khi dán")
