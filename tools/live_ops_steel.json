@@ -1,0 +1,242 @@
+{
+ "device": "test1",
+ "allowed": [
+  "Steel Office Sim*",
+  "*Steel Office Sim*",
+  "受発注*入力*",
+  "更新",
+  "出荷票*プレビュー*"
+ ],
+ "ops": [
+  {
+   "name": "w1_open_order",
+   "op": {
+    "skill": "open_window",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "processes": [
+      "Steel Office Sim.exe"
+     ]
+    }
+   }
+  },
+  {
+   "name": "w2_open_menu",
+   "op": {
+    "skill": "open_window",
+    "target": {
+     "description": "Steel Office Sim main menu window",
+     "window": "Steel Office Sim*"
+    },
+    "options": {
+     "processes": [
+      "Steel Office Sim.exe"
+     ]
+    }
+   }
+  },
+  {
+   "name": "w3_open_order_again",
+   "op": {
+    "skill": "open_window",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "processes": [
+      "Steel Office Sim.exe"
+     ]
+    }
+   }
+  },
+  {
+   "name": "w4_click_menu_from_order",
+   "op": {
+    "skill": "click",
+    "target": {
+     "description": "左メニュー「販売管理」の下の「受 注」",
+     "label": "受 注",
+     "window": "Steel Office Sim*",
+     "hint": {
+      "x": 83,
+      "y": 198
+     }
+    }
+   }
+  },
+  {
+   "name": "t1_date_select_all",
+   "op": {
+    "skill": "type",
+    "value": "2025/10/21",
+    "options": {
+     "after_typing": "enter",
+     "clear_with": "select_all"
+    },
+    "target": {
+     "description": "受注日の日付入力欄",
+     "label": "受注日",
+     "window": "受発注*入力*"
+    }
+   }
+  },
+  {
+   "name": "t2_date_none",
+   "op": {
+    "skill": "type",
+    "value": "2025/10/22",
+    "options": {
+     "after_typing": "enter",
+     "clear_with": "none"
+    },
+    "target": {
+     "description": "受注日の日付入力欄",
+     "label": "受注日",
+     "window": "受発注*入力*"
+    }
+   }
+  },
+  {
+   "name": "t3_customer",
+   "op": {
+    "skill": "type",
+    "value": "00000402",
+    "options": {
+     "after_typing": "enter",
+     "clear_with": "select_all"
+    },
+    "target": {
+     "description": "得意先の入力欄",
+     "label": "得意先",
+     "window": "受発注*入力*"
+    }
+   }
+  },
+  {
+   "name": "t4_point_on_label",
+   "op": {
+    "skill": "type",
+    "value": "X",
+    "options": {
+     "clear_with": "select_all"
+    },
+    "target": {
+     "description": "得意先備考1",
+     "label": "得意先備考1",
+     "hint": {
+      "x": 471,
+      "y": 689
+     },
+     "window": "受発注*入力*"
+    }
+   }
+  },
+  {
+   "name": "t5_line_prepare",
+   "op": {
+    "skill": "type",
+    "value": "TEST-A",
+    "options": {
+     "clear_with": "select_all"
+    },
+    "target": {
+     "description": "備考の入力欄",
+     "label": "備考",
+     "window": "受発注*入力*"
+    }
+   }
+  },
+  {
+   "name": "t5_line",
+   "op": {
+    "skill": "type",
+    "value": "TEST-B",
+    "options": {
+     "clear_with": "line"
+    },
+    "target": {
+     "description": "備考の入力欄",
+     "label": "備考",
+     "window": "受発注*入力*"
+    }
+   }
+  },
+  {
+   "name": "t6_bad_option",
+   "op": {
+    "skill": "type",
+    "value": "x",
+    "options": {
+     "clear_with": "abc"
+    },
+    "target": {
+     "description": "備考の入力欄",
+     "label": "備考",
+     "window": "受発注*入力*"
+    }
+   }
+  },
+  {
+   "name": "t3h_customer",
+   "op": {
+    "skill": "type",
+    "value": "00000402",
+    "options": {
+     "after_typing": "enter",
+     "clear_with": "select_all"
+    },
+    "target": {
+     "description": "得意先の入力欄",
+     "label": "得意先",
+     "window": "受発注*入力*",
+     "hint": {
+      "x": 816,
+      "y": 191
+     }
+    }
+   }
+  },
+  {
+   "name": "t5h_line_prepare",
+   "op": {
+    "skill": "type",
+    "value": "TEST-A",
+    "options": {
+     "clear_with": "select_all"
+    },
+    "target": {
+     "description": "備考の入力欄",
+     "label": "備考",
+     "window": "受発注*入力*",
+     "hint": {
+      "x": 577,
+      "y": 616
+     }
+    }
+   }
+  },
+  {
+   "name": "t5h_line",
+   "op": {
+    "skill": "type",
+    "value": "TEST-B",
+    "options": {
+     "clear_with": "line"
+    },
+    "target": {
+     "description": "備考の入力欄",
+     "label": "備考",
+     "window": "受発注*入力*",
+     "hint": {
+      "x": 577,
+      "y": 616
+     }
+    }
+   }
+  }
+ ]
+}

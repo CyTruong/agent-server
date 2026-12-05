@@ -49,10 +49,23 @@ def changed_outside(a: bytes, b: bytes, keep: tuple | None = None) -> bool:
     return False
 
 
+def changed_cells(a: bytes, b: bytes) -> list | None:
+    """Centres (0..1 fractions) of the CHANGE_GRID cells that differ between two
+    screenshots, or None when one cannot be read."""
+    sa, sb = frame_signature(a, CHANGE_GRID), frame_signature(b, CHANGE_GRID)
+    if not sa or not sb or len(sa) != len(sb):
+        return None
+    cols, rows = CHANGE_GRID
+    return [((i % cols + 0.5) / cols, (i // cols + 0.5) / rows)
+            for i, (x, y) in enumerate(zip(sa, sb)) if abs(x - y) > CHANGE_LEVEL]
+
+
 LINE_LEVEL = 18     # grey difference from the field's background that counts as ink
 LINE_FILL = 0.9     # share of the field's height a left / right border must cover
 LINE_RUN = 48       # unbroken ink (px) through the point's column that makes a top / bottom border
 LINE_GAP = 2        # px of JPEG noise tolerated inside such a run
+CARET_BG = 10       # grey distance from the field's background that is still background
+CARET_FRAC = 0.15   # share of background past a bar that makes it a caret, not a border
 
 
 def field_box(image: bytes, px: int, py: int, reach: tuple = (600, 200, 900, 400)):
@@ -97,8 +110,26 @@ def field_box(image: bytes, px: int, py: int, reach: tuple = (600, 200, 900, 400
     def col_line(x):
         return sum(ink(pix[x, y]) for y in rows) >= LINE_FILL * len(rows)
 
-    lft = next((x for x in range(px - 1, max(-1, px - left - 1), -1) if col_line(x)), None)
-    rgt = next((x for x in range(px + 1, min(w, px + right + 1)) if col_line(x)), None)
+    def caret_like(x, step):
+        """A full-height bar INSIDE the field (a text caret), not its border: the top
+        and bottom borders run on past it, and past it is still the field's own
+        background. (A border with a label button right next to it: the borders may
+        run on into the button, but past it is the button's colour.)"""
+        if top is None or bottom is None:
+            return False
+        for k in (2, 3, 4):
+            xx = x + step * k
+            if not 0 <= xx < w or not (ink(pix[xx, top]) and ink(pix[xx, bottom])):
+                return False
+        mids = [pix[x + step * k, y] for k in range(2, 11) if 0 <= x + step * k < w for y in rows]
+        # measured 2026-12-05 (1280 JPEG): past the caret after 'TEST-B' 47 % of the
+        # field's background, past the real border (a label button) 0 %
+        return bool(mids) and sum(abs(v - bg) <= CARET_BG for v in mids) >= CARET_FRAC * len(mids)
+
+    lft = next((x for x in range(px - 1, max(-1, px - left - 1), -1)
+                if col_line(x) and not caret_like(x, -1)), None)
+    rgt = next((x for x in range(px + 1, min(w, px + right + 1))
+                if col_line(x) and not caret_like(x, 1)), None)
     if None in (top, bottom, lft, rgt):   # a field has all four; lines around a label do not
         return None
     x0, x1 = lft + 1, rgt - 1
@@ -240,6 +271,26 @@ def upscale(image: bytes, factor: int = 2) -> bytes:
         return out.getvalue()
     except Exception:  # noqa: BLE001
         return image
+
+
+READ_MAX_W = 2400   # px: a crop is not enlarged past this width
+
+
+def for_reading(image: bytes, native: bool) -> bytes:
+    """A region shot made ready for the model to read its text. A native-resolution
+    crop keeps every pixel, but small UI text (a title bar, a field: kanji ~12 px)
+    is still small for the model: enlarged x3 under 40 px high, x2 under 160 px. A
+    crop cut from the scaled full screenshot (older PC agent) is enlarged x2."""
+    if not native:
+        return upscale(image)
+    size = image_size(image)
+    if not size:
+        return image
+    w, h = size
+    factor = 3 if h < 40 else 2 if h < 160 else 1
+    while factor > 1 and w * factor > READ_MAX_W:
+        factor -= 1
+    return upscale(image, factor) if factor > 1 else image
 
 
 def image_mime(image: bytes) -> str:

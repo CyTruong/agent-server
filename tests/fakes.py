@@ -57,6 +57,7 @@ class FakePC:
         self.on_input = None          # callback(tool, args) after an input
         self.clip_supported = True
         self.frame_for = None         # callable(region) -> JPEG of a full screenshot
+        self.region_for = None        # callable([x, y, w, h]) -> image of that region
         self.last_move = None         # where the mouse was last moved to
         self.pasted = []              # text that reached the software
         self.clipboard = ""           # what the PC agent put on the clipboard
@@ -79,7 +80,8 @@ class FakePC:
         if tool == "screenshot":
             region = args.get("region")
             if region:
-                self._waiter.set_result(jpeg(max(16, region[2]), max(16, region[3])))
+                self._waiter.set_result(self.region_for(region) if self.region_for
+                                        else jpeg(max(16, region[2]), max(16, region[3])))
                 detail = f"aishot: region {region}"
             else:
                 self._waiter.set_result(self.frame_for(None) if self.frame_for
@@ -131,6 +133,9 @@ class FakeModels:
         self.icon = "0"                    # the numbered taskbar icon picked
         self.run_text = "notepad"          # what the Run box shows
         self.waits = []
+        self.choice = ""                   # answer about a title bar strip (JSON)
+        self.confirm = "KHONG"             # "is the field exactly «value»?"
+        self.inactive = ""                 # "which window IS active?" (JSON like a window)
         self.calls = []
 
     def install(self, monkeypatch):
@@ -139,6 +144,7 @@ class FakeModels:
         monkeypatch.setattr(actions_mod, "WAIT_POLL", 0.01)
         monkeypatch.setattr(actions_mod, "HOVER_S", 0)
         monkeypatch.setattr(actions_mod, "RUN_DELAY", 0)
+        monkeypatch.setattr(actions_mod, "CARET_GAP", 0)
         monkeypatch.setattr(actions_mod, "MO_APP", {"notepad.exe": "notepad"})
         monkeypatch.setattr(grounding, "SAVE_IMAGES", False)
         return self
@@ -164,7 +170,11 @@ class FakeModels:
         elif prompt == actions_mod.KIND_PROMPT:
             text = self.kind
         elif prompt.startswith(actions_mod.LABEL_PROMPT[:30]):
-            text = self.label
+            # a list: one answer per reading, in turn (the last one stays)
+            if isinstance(self.label, list):
+                text = self.label.pop(0) if len(self.label) > 1 else self.label[0]
+            else:
+                text = self.label
         elif "BÊN TRONG phần tử" in prompt or prompt in (actions_mod.FIELD_TEXT_PROMPT,
                                                           actions_mod.DOC_TEXT_PROMPT):
             text = self.field
@@ -176,6 +186,12 @@ class FakeModels:
             text = self.icon
         elif prompt == actions_mod.PREVIEW_PROMPT:
             text = self.preview.pop(0) if isinstance(self.preview, list) else self.preview
+        elif prompt.startswith("The image is the TITLE BAR"):
+            text = self.choice.pop(0) if isinstance(self.choice, list) else self.choice
+        elif prompt.startswith("This is a Windows screenshot. The window titled"):
+            text = self.inactive                       # "which window IS active?"
+        elif "có đúng NGUYÊN VĂN" in prompt:
+            text = self.confirm
         elif prompt.startswith("Trên màn hình có thấy"):
             text = self.waits.pop(0) if self.waits else "KHONG"
         else:
@@ -218,3 +234,24 @@ def op(skill="type", **kw):
 
 def words(text):
     return re.findall(r"\w+", text)
+
+
+def screen_with_bar(pattern, w=1920, h=1080, bar=(300, 40, 1500, 800)):
+    """region_for: a native screen with one window whose title bar shows `pattern`
+    (a list of block widths standing for the title's glyphs)."""
+    im = Image.new("L", (w, h), 255)
+    d = ImageDraw.Draw(im)
+    x0, y0, x1, y1 = bar
+    d.rectangle([x0, y0, x1, y1], outline=0)
+    x = x0 + 20
+    for i, bw in enumerate(pattern):
+        d.rectangle([x, y0 + 10, x + bw, y0 + 24 - (i % 3) * 3], fill=0)
+        x += bw + 5
+    d.rectangle([x1 - 40, y0 + 12, x1 - 30, y0 + 22], fill=0)     # the close button
+
+    def region_for(region):
+        rx, ry, rw, rh = region
+        out = io.BytesIO()
+        im.crop((rx, ry, rx + rw, ry + rh)).save(out, format="PNG")
+        return out.getvalue()
+    return region_for

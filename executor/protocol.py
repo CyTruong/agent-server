@@ -9,7 +9,12 @@ from typing import Any
 V = 2
 
 # Skills this machine carries out (sent in `hello.skills`).
-SKILLS = ("type", "select", "click", "check", "key", "read", "wait", "screenshot", "open_window")
+SKILLS = ("type", "select", "click", "check", "key", "read", "wait", "screenshot", "open_window",
+          "scan_form")
+# Skills that act on a box of a scan_form map when the target names one
+# (target.component, 2026-12-05).
+COMPONENT_SKILLS = ("type", "select", "check", "click", "read")
+ALSO_SHOOT_MAX = 5
 # Once one of these has touched the software it is never repeated (§5.2).
 NOT_REPEATABLE = ("click", "key")
 # Skills that need `target.description`.
@@ -60,6 +65,14 @@ class Operation:
     def window(self) -> str:
         return str(self.target.get("window") or "").strip()
 
+    @property
+    def component(self) -> dict | None:
+        """target.component {map_id, id, box} for the skills that take it, else None."""
+        comp = self.target.get("component")
+        if self.skill in COMPONENT_SKILLS and isinstance(comp, dict):
+            return comp
+        return None
+
     def hint(self) -> tuple | None:
         """The hinted point (screen pixels) if it is well formed."""
         hint = self.target.get("hint")
@@ -102,7 +115,15 @@ def result(op_id: str, session_id: str, status: str, *, acted: bool = False,
            read_back: Any = None, confidence: float | None = None, point: dict | None = None,
            window: str | None = None, dialogs: list | None = None,
            shot_before: str | None = None, shot_after: str | None = None, duration_ms: int = 0,
-           error: dict | None = None, shot_error: str | None = None) -> dict:
+           error: dict | None = None, shot_error: str | None = None,
+           window_source: str | None = None, window_entry: str | None = None,
+           read_back_source: str | None = None, extra: dict | None = None) -> dict:
+    """window_source / window_entry / read_back_source are this machine's additions
+    (2026-12-04; the schema allows extra fields): how `window` was known (vision =
+    read off the whole screenshot, titlebar = the title bar read at full resolution,
+    template = recognised by its pixels), which allowed_windows entry it matched, and
+    whether read_back was only read (vision) or confirmed equal to the value
+    (confirmed). Left out when unknown."""
     assert status in STATUSES, status
     out = message("result", id=op_id, session_id=session_id, status=status,
                   acted=bool(acted), read_back=read_back, confidence=confidence,
@@ -111,6 +132,15 @@ def result(op_id: str, session_id: str, status: str, *, acted: bool = False,
                   error=error)
     if shot_error:
         out["shot_error"] = shot_error
+    for key, val in (("window_source", window_source), ("window_entry", window_entry),
+                     ("read_back_source", read_back_source)):
+        if val:
+            out[key] = val
+    # scan_form / target.component (2026-12-05): form, field_shot, also_shots,
+    # form_changed, changed_box (+ this machine's also_shots_missing) - only when set
+    for key, val in (extra or {}).items():
+        if val is not None or key == "changed_box":     # null: nothing else changed
+            out[key] = val
     return out
 
 

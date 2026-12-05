@@ -410,9 +410,26 @@ def test_open_window_running_notepad_with_a_cut_preview_title(env):
     models.title, models.app = "xin chào cy", "Notepad"
     models.icon = "4"
     models.preview = "*xin chào cy…"
-    out = run(actions, op("open_window", **MO), NOTEPAD_ANY)
+    mo_any = dict(MO, target={"description": "cửa sổ Notepad", "window": "* - Notepad"})
+    out = run(actions, op("open_window", **mo_any), NOTEPAD_ANY)
     assert out.status == "ok" and out.window == "xin chào cy - Notepad"
     assert ("hotkey", {"combo": "win+r"}) not in pc.inputs()
+    assert [t for t, _ in pc.inputs()] == ["click"]
+
+
+def test_open_window_is_ok_only_for_its_target_window(env):
+    """2026-12-05 (report run 3, §4.2): an allowed window came up, but not
+    target.window ('Untitled - Notepad' asked, 'xin chào cy - Notepad' shown) -> not ok;
+    nothing clicked beyond the taskbar button."""
+    from fakes import desktop
+    pc, models, actions = env
+    pc.frame_for = lambda region: desktop(running=(965,), hover=pc.last_move)
+    models.windows = [BRAVE]
+    models.title, models.app = "xin chào cy", "Notepad"
+    models.icon = "4"
+    models.preview = "*xin chào cy…"
+    out = run(actions, op("open_window", **MO), NOTEPAD_ANY)
+    assert out.status == "wrong_window" and out.error["code"] == "target_window"
     assert [t for t, _ in pc.inputs()] == ["click"]
 NHAP_NOTEPAD = dict(target={"description": "vùng soạn thảo văn bản của Notepad"}, value="Xin chao")
 

@@ -305,12 +305,55 @@ class Session:
             except Exception as e:  # noqa: BLE001 - the operation result still goes out
                 failures.append(f"{role}: {e}")
         out.frame_before = out.frame_after = None   # the machine keeps no screenshots
+        extra = await self._component_shots(op, out, upload, failures)
         return result(op.id, op.session_id, out.status, acted=self.device.touched,
                       read_back=out.read_back, confidence=out.confidence, point=out.point,
                       window=out.window, dialogs=out.dialogs,
                       shot_before=shots.get("before"), shot_after=shots.get("after"),
                       duration_ms=elapsed, error=out.error,
-                      shot_error="; ".join(failures)[:300] or None)
+                      shot_error="; ".join(failures)[:300] or None,
+                      window_source=out.window_source if out.window else None,
+                      window_entry=out.window_entry,
+                      read_back_source=out.read_back_source if out.read_back is not None else None,
+                      extra=extra)
+
+    async def _component_shots(self, op: Operation, out: Outcome, upload: bool,
+                               failures: list) -> dict:
+        """scan_form / target.component (2026-12-05): the client area's picture
+        (role=form -> form.image) and the boxes' pictures (role=field -> field_shot,
+        also_shots), uploaded; the result fields that go with them."""
+        async def send(role, data):
+            if data is None or not upload or self.uploader is None:
+                return None
+            try:
+                return await self.uploader(op.session_id, op.id, role, data)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - the operation result still goes out
+                failures.append(f"{role}: {e}")
+                return None
+        extra: dict = {}
+        if out.form is not None:
+            form = dict(out.form)
+            form["image"] = await send("form", out.form_png)
+            extra["form"] = form
+        if out.field_png is not None:
+            extra["field_shot"] = await send("field", out.field_png)
+        if out.also_pngs:
+            shots = {}
+            for ident, data in out.also_pngs.items():
+                shot = await send("field", data)
+                if shot:
+                    shots[str(ident)] = shot
+            extra["also_shots"] = shots
+        if out.also_missing:
+            extra["also_shots_missing"] = list(out.also_missing)
+        if out.form_changed is not None:
+            extra["form_changed"] = out.form_changed
+            extra["changed_box"] = out.changed_box
+        out.form_png = out.field_png = None
+        out.also_pngs = {}
+        return extra
 
     async def _stop(self, reason: str, note: str = "") -> None:
         run, self.stopped = self.run, True
@@ -327,6 +370,9 @@ class Session:
     async def _end_run(self, note: str = "Kết thúc phiên") -> None:
         sid = self.run.id if self.run else ""
         await self.device.clear_clipboard()
+        maps = getattr(self.actions, "maps", None)
+        if maps is not None:
+            maps.clear(sid)                   # scan_form maps hold pictures of the screen
         self.outbox = {k: v for k, v in self.outbox.items() if v[0].get("session_id") != sid}
         self.pending = [m for m in self.pending if m.get("session_id") != sid]
         self.results, self.run, self.stopped = {}, None, False

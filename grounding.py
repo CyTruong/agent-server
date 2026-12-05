@@ -33,7 +33,7 @@ from config import (
     NUM_CTX,
     SAVE_IMAGES,
 )
-from imaging import upscale
+from imaging import for_reading
 
 GROUND_PROMPT = (
     "Find the UI element: {target}. Answer with ONLY JSON: {{\"point_2d\": [x, y]}} "
@@ -45,6 +45,26 @@ TARS_PROMPT = (
     "Output format: click(start_box='(x,y)') where x and y are pixel "
     "coordinates in the image.\n\n"
     "Element to click: {target}")
+
+
+READ_MIN = 24   # px: the smallest side of a region captured for reading (device: >= 16)
+
+
+def min_region(box: tuple, scr_w: int = 0, scr_h: int = 0) -> tuple:
+    """(x, y, w, h) with w and h at least READ_MIN, grown around the centre and kept
+    on the screen when its size is known."""
+    x, y, w, h = (int(round(v)) for v in box)
+
+    def grow(start, size, limit):
+        if size >= READ_MIN:
+            return start, size
+        start -= (READ_MIN - size) // 2
+        if limit:
+            start = min(start, limit - READ_MIN)
+        return max(0, start), READ_MIN
+    x, w = grow(x, w, scr_w)
+    y, h = grow(y, h, scr_h)
+    return x, y, w, h
 
 
 def parse_point(text: str | None) -> tuple | None:
@@ -116,13 +136,21 @@ class GroundingMixin:
         log(f"model đọc ảnh: {len(text)} ký tự")
         return text
 
-    async def read_region(self, box: tuple, prompt: str, tag: str = "read") -> str | None:
-        """Capture (x, y, w, h) and let the vision model answer `prompt` about it."""
-        image, native = await self.capture_region(*box)
+    async def region_image(self, box: tuple, tag: str = "read") -> bytes | None:
+        """Capture (x, y, w, h), ready for the model to read (see for_reading). A box
+        thinner than READ_MIN px is widened around its centre first: the device
+        refuses regions under 16 px ("region too small": the inside of an 18 px date
+        field, 2026-12-04 run 3, came back as no read-back at all)."""
+        image, native = await self.capture_region(*min_region(box, self.scr_w, self.scr_h))
         if image is None:
             return None
         self.save_debug(tag, image)
-        return await self.ask([image if native else upscale(image)], prompt)
+        return for_reading(image, native)
+
+    async def read_region(self, box: tuple, prompt: str, tag: str = "read") -> str | None:
+        """Capture (x, y, w, h) and let the vision model answer `prompt` about it."""
+        image = await self.region_image(box, tag)
+        return None if image is None else await self.ask([image], prompt)
 
     # --- pointing ------------------------------------------------------------------
 

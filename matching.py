@@ -25,6 +25,14 @@ def _norm(s: str) -> str:
     return " ".join(s.lower().split())
 
 
+def title_key(s: str) -> str:
+    """A window title folded for comparison: _norm, then without spaces, punctuation
+    and symbols ("*" kept for patterns). The vision model reads the same title bar
+    as 'Ver.0.1 (研修用)', 'Ver.0.1(研修用)' or 'Ver 0.1 （研修用）': one key."""
+    return "".join(c for c in _norm(s) if c == "*"
+                   or unicodedata.category(c)[0] not in "PSZ")
+
+
 def _words(s: str) -> list:
     """Case-folded whole words, accents kept, full / half width as one (NFKC)."""
     return re.findall(r"\w+", unicodedata.normalize("NFKC", s or "").casefold())
@@ -49,9 +57,13 @@ def loosely_contains(expected: str, text: str) -> bool:
     want = _norm(expected)
     if not want:
         return False
+    tight = want.replace(" ", "")
     for line in (text or "").splitlines() or [""]:
         have = _norm(line)
         if want in have:
+            return True
+        # Spaces that only space out letters ('受　注' on a menu, read '受注'): aside.
+        if tight and tight in have.replace(" ", ""):
             return True
         if len(have) < len(want):
             if have and SequenceMatcher(None, want, have).ratio() >= _LOOSE_MIN:
@@ -60,6 +72,34 @@ def loosely_contains(expected: str, text: str) -> bool:
         for i in range(len(have) - len(want) + 1):
             if SequenceMatcher(None, want, have[i:i + len(want)]).ratio() >= _LOOSE_MIN:
                 return True
+    return False
+
+
+_LABEL_SPLIT = re.compile(r"[\s:：|/、,，()（）\[\]「」『』<>＜＞]+")
+
+
+def label_is(label: str, text: str) -> bool:
+    """`label` is one whole label in `text` (a reading of a form row): a token equal to
+    it - not a longer label that begins with it ('得意先備考2' is not '得意先': typed
+    into the wrong field, live 2026-12-05). Spaces inside the label ('受 注') are
+    allowed, and a near spelling (_LOOSE_MIN) of a label of 3+ characters - which for
+    a short kanji label means none: safer to refuse than to type into another field."""
+    want = _norm(label).replace(" ", "")
+    if not want:
+        return False
+    for line in (text or "").splitlines() or [""]:
+        tokens = [t for t in _LABEL_SPLIT.split(_norm(line)) if t]
+        for i in range(len(tokens)):
+            joined = ""
+            for tok in tokens[i:i + 4]:            # '受 注' read as two tokens
+                joined += tok
+                if joined == want:
+                    return True
+                if (len(want) >= 3 and len(joined) == len(want)
+                        and SequenceMatcher(None, want, joined).ratio() >= _LOOSE_MIN):
+                    return True
+                if len(joined) >= len(want):
+                    break
     return False
 
 
@@ -78,34 +118,52 @@ def wildcard_match(pattern: str, text: str) -> bool:
     return re.fullmatch(rx, text) is not None
 
 
-def window_allowed(title: str | None, allowed: list) -> str | None:
+def window_allowed(title: str | None, allowed: list, loose: bool = True) -> str | None:
     """The entry of `allowed` that the window title `title` matches (protocol §4.3),
     or None. Both are folded (accents, case, spaces). An entry matches when the
     title equals it or is at least 85 % similar as a whole, or - for an entry of 12
     characters or more - when the title contains it (a near spelling of a misread
     letter allowed). So "Thông báo" matches only a dialog titled exactly that, not
     "Thông báo cập nhật Windows"; "Tờ khai nhập khẩu" matches "Tờ khai nhập khẩu
-    - 1234". An entry with "*" is a pattern over the whole title ("* - Notepad")."""
-    have = _norm(title or "")
+    - 1234". An entry with "*" is a pattern over the whole title ("* - Notepad").
+    Spaces, punctuation and symbols do not count (title_key). loose=False: only an
+    equal title or a pattern match (no near spelling)."""
+    have = title_key(title or "")
     if not have:
         return None
     for entry in allowed or []:
         if not isinstance(entry, str) or not entry.strip():
             continue
-        want = _norm(entry)
+        want = title_key(entry)
         if "*" in want:
             # A pattern (AgentOffice, 2026-12-01): "*" = any text, e.g. "* - Notepad"
             # = any title ending in " - Notepad" (Windows 11 Notepad names its tab
             # after the first line). Folded like the title; the fixed parts must be
-            # there exactly.
-            if wildcard_match(want, have):
+            # there exactly - punctuation too ("* - Notepad" is not "Notepad++");
+            # only spaces are set aside.
+            if wildcard_match(_norm(entry).replace(" ", ""), _norm(title).replace(" ", "")):
                 return entry
             continue
-        if have == want or SequenceMatcher(None, want, have).ratio() >= _LOOSE_MIN:
+        if have == want:
             return entry
-        if len(want) >= WINDOW_SUBSTRING_MIN and loosely_contains(entry, title):
+        if not loose:
+            continue
+        if SequenceMatcher(None, want, have).ratio() >= _LOOSE_MIN:
+            return entry
+        if len(want) >= WINDOW_SUBSTRING_MIN and (want in have or loosely_contains(entry, title)):
             return entry
     return None
+
+
+def entry_coverage(entry: str, title: str | None) -> float:
+    """How much of an allowed entry's fixed text (without "*") shows, in order, in
+    a title read off the screen: 0..1. '受発注*入力*' in '受完/却同時入力' -> 0.6."""
+    fixed = title_key(entry).replace("*", "")
+    have = title_key(title or "")
+    if not fixed or not have:
+        return 0.0
+    same = sum(b.size for b in SequenceMatcher(None, fixed, have).get_matching_blocks())
+    return same / len(fixed)
 
 
 # --- values: accents count ------------------------------------------------------

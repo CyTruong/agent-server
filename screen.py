@@ -6,6 +6,8 @@ separate `frame` message (armed BEFORE the call, since the frame can arrive
 before the device_result).
 """
 import asyncio
+import math
+from io import BytesIO
 
 from agent_log import log
 from config import DEVICE_TIMEOUT, MAX_RETRIES
@@ -13,6 +15,12 @@ from imaging import crop_image, image_size
 from relay_client import new_request_id
 
 FRAME_TIMEOUT = 12.0   # device_result -> frame: the PC encodes and uploads a JPEG
+# capture_native: the PC agent sends a region at native resolution as PNG only up to
+# 921 600 px and 170 KB (else smaller / JPEG). Measured 2026-12-05 on a 1286x725 form:
+# 1 shot -> 1279x721 JPEG; 2 bands of ~365 rows -> PNG 50-60 KB, 0.8 s each.
+BAND_PX = 500_000
+MAX_BANDS = 8
+PNG_MAGIC = bytes([0x89]) + b'PNG'
 
 
 class DeviceError(Exception):
@@ -23,6 +31,7 @@ class ScreenMixin:
     """Needs self.relay (a DeviceChannel) and self.task_id."""
 
     raw_frame: bytes | None = None
+    last_region_detail = ""
     img_w = img_h = 0   # size of the last screenshot (a scaled JPEG)
     scr_w = scr_h = 0   # real screen size the PC reported with it
 
@@ -85,8 +94,50 @@ class ScreenMixin:
         if not size:
             return None, False
         detail = (res.get("result") or {}).get("detail", "") or ""
+        self.last_region_detail = detail
         if "region" in detail:
             return image, True
         scale = size[0] / (self.relay.frame_sw or size[0])
         crop = crop_image(image, (x * scale, y * scale, (x + w) * scale, (y + h) * scale))
         return crop, False
+
+    async def capture_native(self, x: int, y: int, w: int, h: int) -> bytes | None:
+        """One screen rectangle at native resolution as PNG, captured in horizontal
+        bands and put back together (scan_form). A band that comes back scaled or as
+        JPEG is split in two and captured again. None on failure."""
+        from PIL import Image
+        if w < 16 or h < 16:
+            return None
+        bands = max(1, math.ceil(w * h / BAND_PX))
+        todo = []
+        step = math.ceil(h / bands)
+        for i in range(bands):
+            by = y + i * step
+            bh = min(step, y + h - by)
+            if bh > 0:
+                todo.append((by, bh))
+        pieces = []
+        while todo:
+            by, bh = todo.pop(0)
+            image, native = await self.capture_region(x, by, w, max(16, bh))
+            if image is None or not native:
+                return None
+            size = image_size(image)
+            exact = size == (w, max(16, bh)) and image[:4] == PNG_MAGIC
+            if not exact:
+                if bh < 32 or len(pieces) + len(todo) + 2 > MAX_BANDS:
+                    if size != (w, max(16, bh)):
+                        log(f"chụp vùng gốc: dải {w}x{bh} bị thu nhỏ ({size})")
+                        return None
+                else:
+                    half = bh // 2
+                    todo[:0] = [(by, half), (by + half, bh - half)]
+                    continue
+            pieces.append((by, bh, image))
+        whole = Image.new("RGB", (w, h))
+        for by, bh, image in pieces:
+            part = Image.open(BytesIO(image)).convert("RGB")
+            whole.paste(part.crop((0, 0, w, bh)), (0, by - y))
+        out = BytesIO()
+        whole.save(out, format="PNG")
+        return out.getvalue()

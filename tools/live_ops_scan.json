@@ -1,0 +1,130 @@
+{
+ "device": "test1",
+ "allowed": [
+  "Steel Office Sim*",
+  "*Steel Office Sim*",
+  "受発注*入力*",
+  "更新",
+  "出荷票*プレビュー*"
+ ],
+ "ops": [
+  {
+   "name": "w1_open_order",
+   "op": {
+    "skill": "open_window",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "processes": [
+      "Steel Office Sim.exe"
+     ]
+    }
+   }
+  },
+  {
+   "name": "s1",
+   "op": {
+    "skill": "scan_form",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "c3_date",
+   "component": {
+    "scan": "s1",
+    "at": [
+     430,
+     82
+    ]
+   },
+   "op": {
+    "skill": "type",
+    "value": "2025/10/21",
+    "target": {
+     "description": "受注日",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "after_typing": "enter",
+     "clear_with": "select_all"
+    }
+   }
+  },
+  {
+   "name": "s2_same",
+   "map_of": "s1",
+   "op": {
+    "skill": "scan_form",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "c1_code",
+   "component": {
+    "scan": "s1",
+    "at": [
+     390,
+     104
+    ]
+   },
+   "also_at": [
+    [
+     520,
+     104
+    ]
+   ],
+   "op": {
+    "skill": "type",
+    "value": "00000402",
+    "target": {
+     "description": "得意先コード",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "after_typing": "enter",
+     "clear_with": "select_all"
+    }
+   }
+  },
+  {
+   "name": "c2_read_name",
+   "component": {
+    "scan": "s1",
+    "at": [
+     520,
+     104
+    ]
+   },
+   "op": {
+    "skill": "read",
+    "target": {
+     "description": "得意先名",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "s3_after",
+   "map_of": "s1",
+   "op": {
+    "skill": "scan_form",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  }
+ ]
+}

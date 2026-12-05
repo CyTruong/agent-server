@@ -23,29 +23,75 @@ WINDOW_PROMPT = (
     "box of that whole window or dialog.")
 
 
+def inactive_prompt(title: str) -> str:
+    """Asked when the window named first has a greyed (inactive) title bar."""
+    return ("This is a Windows screenshot. The window titled '" + title[:80] + "' is NOT the "
+            "active one: its title text is greyed out. Which window or dialog IS active - the "
+            "one whose title bar text is dark / strong? Answer with ONLY JSON: {\"tieu_de\": "
+            "\"...\", \"ung_dung\": \"...\", \"bbox_2d\": [x1, y1, x2, y2]} (tieu_de: its title "
+            "bar text copied exactly; bbox_2d: the box of that whole window).")
+
+
+APP_NAME_SHORT = 24   # an application name this short may complete a tab's title
+
+
+def dash_entries(allowed: list | None) -> list:
+    """The allowed entries written the way Windows titles a tabbed window:
+    "<something> - <application>" ("* - Notepad")."""
+    return [e for e in allowed or [] if isinstance(e, str) and " - " in e]
+
+
 @dataclass
 class Window:
     title: str                  # title bar text, or the selected tab
     app: str = ""               # application name as the model sees it
     box: tuple | None = None    # (x0, y0, x1, y1) in screen pixels
+    entry: str | None = None    # the allowed entry its title bar was recognised as
+    source: str = "vision"      # how: vision (whole screen read), titlebar (the bar
+                                # read at full resolution), template (pixels)
+    active: bool | None = None  # its title drawn as the active window's (None: unknown)
+    bar_point: tuple | None = None   # screen point on its title text (a click there raises it)
+
+    @property
+    def composite(self) -> str | None:
+        """Windows' "<title> - <app>" when the title bar does not show the application
+        (Notepad: tab "Untitled", Windows title "Untitled - Notepad"), else None."""
+        if self.app and self.title.strip() and _norm(self.app) not in _norm(self.title):
+            return f"{self.title} - {self.app}"
+        return None
 
     @property
     def names(self) -> list:
-        """What it may be called: the title as read, and Windows' "<title> - <app>"
-        when the title bar does not show the application (Notepad: tab "Untitled",
-        Windows title "Untitled - Notepad")."""
-        out = [self.title]
-        if self.app and _norm(self.app) not in _norm(self.title):
-            out.append(f"{self.title} - {self.app}")
-        return [n for n in out if n.strip()]
+        """What it may be called: the title as read, then the composite."""
+        return [n for n in (self.title, self.composite) if n and n.strip()]
 
     def match(self, allowed: list) -> tuple:
-        """(entry of `allowed` it matches or None, the name to report as cua_so)."""
-        for name in self.names:
-            entry = window_allowed(name, allowed)
+        """(entry of `allowed` it matches or None, the name to report as `window`).
+        A window recognised from its title bar reports that entry when it is a plain
+        name (the real title, exactly). The title is matched against every entry; the
+        composite "<tab> - <app>" only against entries written that way ("* - Notepad"):
+        every frame of one application shares its name, so a composite matched a
+        pattern like '*Steel Office Sim*' whatever the frame (2026-12-04, run 3).
+        Unmatched: the composite only for a short application name (Notepad, Brave),
+        else the title as read."""
+        if self.entry and self.entry in (allowed or []):
+            if "*" not in self.entry:
+                return self.entry, self.entry
+            name = next((n for n in self.names if window_allowed(n, [self.entry])), self.title)
+            return self.entry, name
+        # A title read off the bar / recognised by its pixels already went through
+        # the near-spelling rules (titlebar.decide): only an exact match counts now.
+        loose = self.source == "vision"
+        entry = window_allowed(self.title, allowed, loose=loose) if self.title.strip() else None
+        if entry:
+            return entry, self.title
+        if self.composite:
+            entry = window_allowed(self.composite, dash_entries(allowed), loose=loose)
             if entry:
-                return entry, name
-        return None, (self.names[-1] if self.names else None)
+                return entry, self.composite
+        short_app = (self.source == "vision" and self.composite is not None
+                     and len(self.app) <= APP_NAME_SHORT)
+        return None, ((self.composite if short_app else self.title) or None)
 
     @property
     def area(self) -> float:
@@ -116,19 +162,37 @@ def iou(a: tuple | None, b: tuple | None) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def encloses(outer: tuple, inner: tuple, slack: int = 8) -> bool:
+    """`outer` holds `inner` and is clearly larger: an application's frame around one
+    of its inner windows."""
+    if not outer or not inner:
+        return False
+    holds = (outer[0] <= inner[0] + slack and outer[1] <= inner[1] + slack
+             and outer[2] >= inner[2] - slack and outer[3] >= inner[3] - slack)
+    area = lambda b: max(0, b[2] - b[0]) * max(0, b[3] - b[1])   # noqa: E731
+    return holds and area(outer) > 1.2 * area(inner)
+
+
 SAME_WINDOW_IOU = 0.9
 SMALL_WINDOW = 0.5    # share of the screen under which a window is "dialog sized"
 
 
-def is_new_dialog(before: Window | None, after: Window, screen_area: float) -> bool:
+def is_new_dialog(before: Window | None, after: Window, screen_area: float,
+                  allowed: list | None = None) -> bool:
     """Whether the window in front after an action is a NEW window (a dialog): it
     sits elsewhere and is not larger than the one before (closing a dialog brings
     back the bigger main window: not new), or it is dialog sized, in the same
     place, with another title (one message box replaced by another). The same
     window whose title changed (Notepad names its tab after the first line) is
-    not new."""
+    not new; nor is the window that matches the SAME allowed entry as before (its
+    box and title as read move about: a whole screen selected blue was taken for a
+    dialog '受完・却同時入力', 2026-12-04 run 3)."""
     if not after.box:
         return False
+    if allowed and before is not None:
+        entry_after = after.match(allowed)[0]
+        if entry_after and entry_after == before.match(allowed)[0]:
+            return False
     if before is None or not before.box:
         return after.area < SMALL_WINDOW * screen_area
     overlap = iou(before.box, after.box)
