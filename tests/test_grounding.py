@@ -172,6 +172,8 @@ def test_check_command_points_on_the_sample_screen(monkeypatch, capsys):
     cx, cy = (x0 + x1) / 2 * 1000 / 1280, (y0 + y1) / 2 * 1000 / 720
 
     async def chat(**kw):
+        if "title bar" in kw["messages"][0]["content"]:
+            return {"message": {"content": "To khai nhap khau"}}
         return {"message": {"content": '{"point_2d": [%d, %d]}' % (cx, cy)}}
 
     async def check(host, model, timeout=5.0):
@@ -181,7 +183,8 @@ def test_check_command_points_on_the_sample_screen(monkeypatch, capsys):
     with pytest.raises(SystemExit) as end:
         agent.main(["check"])
     assert end.value.code == 0
-    assert "định vị thử: OK" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "đọc chữ thử: OK" in out and "định vị thử: OK" in out
 
 
 def test_check_command_stops_early_when_the_gpu_machine_is_unreachable(monkeypatch, capsys):

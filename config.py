@@ -116,6 +116,9 @@ MODAL_API_KEY = os.environ.get("MODAL_API_KEY", "").strip()
 # Least time ONE call may take: a cold Modal container loads the model first (minutes).
 MODAL_TIMEOUT = float(os.environ.get("MODAL_TIMEOUT", "300"))
 # Thinking is ALWAYS off on Modal (llm_modal.NO_THINK in every call): no setting.
+# Start-up test (agent.py run): one reading and one pointing call on a made-up sample
+# screen (no business data), in the background; also wakes a cold container.
+MODAL_STARTUP_TEST = _flag("MODAL_STARTUP_TEST", "true")
 # max_tokens of every answer (0 = the server's default).
 MODAL_MAX_TOKENS = int(os.environ.get("MODAL_MAX_TOKENS", "0"))
 if LLM_PROVIDER == "modal":

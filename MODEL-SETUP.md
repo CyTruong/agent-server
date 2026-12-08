@@ -199,6 +199,13 @@ Với UI-TARS, agent dùng câu hỏi `click(start_box=...)` và có thêm gợi
    `đọc chữ: <model> @ Modal <url> (OpenAI API; ảnh chụp màn hình gửi tới Modal)`, rồi
    `CẢNH BÁO: ...` nếu thiếu/sai token (401/403), model không có trên server, hoặc máy
    Modal đang nguội (503: lần gọi đầu sẽ chờ nạp model, tới `MODAL_TIMEOUT`).
+5. Ngay sau đó agent **gọi thử** Modal (chạy nền, các máy vẫn nối AgentOffice ngay): 1 lần
+   đọc chữ + 1 lần định vị trên ảnh mẫu tự vẽ (không có dữ liệu nghiệp vụ). Log:
+   `[modal] đọc chữ thử: OK ...`, `[modal] định vị thử: OK ...`, rồi
+   `[modal] gọi thử: OK - Modal sẵn sàng`; không đạt thì `[modal] CẢNH BÁO: gọi thử Modal
+   KHÔNG đạt` kèm lý do (agent vẫn chạy). Lần gọi thử cũng đánh thức máy Modal đang nguội.
+   Tắt bằng `MODAL_STARTUP_TEST=false`. Xem log: `journalctl --user -u linux-agent -f`.
+   Gọi thử bằng tay bất cứ lúc nào: `python agent.py check` (cùng hai bước, trả mã 0/1).
 
 Hành vi khi gọi: 503/502/504/429 (máy nguội, đang khởi động, quá tải) được thử lại tới hết
 thời gian; câu trả lời quá 150 s thì Modal trả 303 sang URL kết quả và agent tự theo; lỗi

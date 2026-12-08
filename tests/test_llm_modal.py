@@ -250,3 +250,86 @@ def test_default_stays_ollama():
     r = _config_in_child({})
     assert r.returncode == 0, r.stderr
     assert r.stdout.split()[0] == "ollama"
+
+
+# --- the start-up test (agent.py run with LLM_PROVIDER=modal) ----------------------------
+
+def _sample_server(title="To khai nhap khau", point=True):
+    """A Modal model that reads the sample screen's title and points at its "Ghi" button."""
+    import agent
+    _, (x0, y0, x1, y1) = agent.sample_screen()
+    cx, cy = (x0 + x1) / 2 * 1000 / 1280, (y0 + y1) / 2 * 1000 / 720
+
+    def h(r: httpx.Request):
+        body = json.loads(r.content)
+        text = body["messages"][0]["content"][-1]["text"]
+        if "title bar" in text:
+            return answer(title)
+        return answer('{"point_2d": [%d, %d]}' % (cx, cy) if point else "không thấy")
+    return h
+
+
+def test_startup_test_reads_and_points_through_modal(modal, capsys):
+    import agent
+    seen, handler = modal
+    handler(_sample_server())
+    assert asyncio.run(agent.modal_startup_test()) is True
+    out = capsys.readouterr().out
+    assert "[modal] đọc chữ thử: OK" in out and "[modal] định vị thử: OK" in out
+    assert "Modal sẵn sàng" in out
+    assert len(seen) == 2 and all(str(r.url).endswith("/v1/chat/completions") for r in seen)
+
+
+@pytest.mark.parametrize("handler_of,expect", [
+    (lambda: _sample_server(title="Hello"), "đọc chữ thử: SAI"),
+    (lambda: _sample_server(point=False), "định vị thử: SAI"),
+    (lambda: (lambda r: httpx.Response(401, text="invalid credentials")), "không trả lời"),
+])
+def test_startup_test_failure_is_a_warning_not_a_stop(modal, capsys, handler_of, expect):
+    import agent
+    seen, handler = modal
+    handler(handler_of())
+    assert asyncio.run(agent.modal_startup_test()) is False
+    out = capsys.readouterr().out
+    assert expect in out and "CẢNH BÁO: gọi thử Modal KHÔNG đạt" in out
+
+
+@pytest.mark.parametrize("provider,startup_test,runs", [
+    ("modal", True, True), ("modal", False, False), ("ollama", True, False)])
+def test_run_starts_the_test_in_the_background_only_with_modal(monkeypatch, provider,
+                                                               startup_test, runs):
+    """The machines connect at once (hub.run is not held up); the test runs beside it."""
+    import agent
+    import executor.hub
+    import relay_client
+    events = []
+
+    async def fake_test():
+        events.append("test")
+        return True
+
+    async def no_check():
+        return True, True
+
+    class Hub:
+        def __init__(self, *a, **k):
+            pass
+
+        async def run(self):
+            events.append("hub")
+            await asyncio.sleep(0.05)
+
+    class Store:
+        def devices(self):
+            return {"test1": {"machine_id": "m", "ws_url": "ws://x"}}
+
+    monkeypatch.setattr(agent, "LLM_PROVIDER", provider)
+    monkeypatch.setattr(agent, "MODAL_STARTUP_TEST", startup_test)
+    monkeypatch.setattr(agent, "RELAY_URL", "wss://relay")
+    monkeypatch.setattr(agent, "AGENT_TOKEN", "t")
+    monkeypatch.setattr(agent, "modal_startup_test", fake_test)
+    monkeypatch.setattr(agent, "check_models", no_check)
+    monkeypatch.setattr(executor.hub, "ExecutorHub", Hub)
+    monkeypatch.setattr(relay_client, "RelayClient", lambda *a: None)
+    agent.cmd_run(Store())
+    assert events == (["hub", "test"] if runs else ["hub"])
