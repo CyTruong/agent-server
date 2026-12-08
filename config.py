@@ -88,12 +88,59 @@ def ollama_url(value: str, default_port: int = 11434) -> str:
 
 
 OLLAMA_HOST = ollama_url(os.environ.get("OLLAMA_HOST", "")) or "http://localhost:11434"
+
+# --- where the model runs: 'ollama' (default) or 'modal' ---------------------------
+# modal: EVERY model call (reading, pointing, the roles of scan_form) goes to a model
+# served on Modal (modal.com) through an OpenAI-compatible API (vLLM, SGLang...):
+# POST <MODAL_URL>/v1/chat/completions. The screenshots then leave this server.
+LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "ollama").strip().lower() or "ollama"
+if LLM_PROVIDER not in ("ollama", "modal"):
+    raise ValueError(f"LLM_PROVIDER='{LLM_PROVIDER}': chỉ nhận 'ollama' hoặc 'modal'")
+# The endpoint's URL as Modal prints it (https://<workspace>--<app>-<fn>.modal.run, or a
+# dedicated endpoint https://<name>.<region>.modal.direct); '/v1' is added when missing.
+MODAL_URL = os.environ.get("MODAL_URL", "").strip().rstrip("/")
+# The model name the server serves (vLLM --served-model-name), e.g. Qwen/Qwen3-VL-8B-Instruct.
+MODAL_MODEL = os.environ.get("MODAL_MODEL", "").strip()
+# Proxy auth token of the workspace (Settings -> Proxy Auth Tokens): wk-... / ws-...
+# Empty = the endpoint is public (not recommended: screenshots are business data).
+MODAL_TOKEN_ID = os.environ.get("MODAL_TOKEN_ID", "").strip()
+MODAL_TOKEN_SECRET = os.environ.get("MODAL_TOKEN_SECRET", "").strip()
+# How the token is sent: 'bearer' = Authorization: Bearer <id>.<secret>;
+# 'headers' = Modal-Key / Modal-Secret (web functions with requires_proxy_auth=True).
+MODAL_AUTH = os.environ.get("MODAL_AUTH", "headers").strip().lower()
+if MODAL_AUTH not in ("bearer", "headers"):
+    raise ValueError(f"MODAL_AUTH='{MODAL_AUTH}': chỉ nhận 'bearer' hoặc 'headers'")
+# The model server's own key (vllm serve --api-key), sent as Authorization: Bearer; the
+# proxy token then always goes as Modal-Key / Modal-Secret.
+MODAL_API_KEY = os.environ.get("MODAL_API_KEY", "").strip()
+# Least time ONE call may take: a cold Modal container loads the model first (minutes).
+MODAL_TIMEOUT = float(os.environ.get("MODAL_TIMEOUT", "300"))
+# think=false -> chat_template_kwargs {"enable_thinking": false} (Qwen3 templates);
+# false = never sent (a server that refuses unknown fields).
+MODAL_THINK_OFF = _flag("MODAL_THINK_OFF", "true")
+# max_tokens of every answer (0 = the server's default).
+MODAL_MAX_TOKENS = int(os.environ.get("MODAL_MAX_TOKENS", "0"))
+if LLM_PROVIDER == "modal":
+    if not MODAL_URL.startswith(("https://", "http://")):
+        raise ValueError("LLM_PROVIDER=modal cần MODAL_URL (https://...)")
+    if not MODAL_MODEL:
+        raise ValueError("LLM_PROVIDER=modal cần MODAL_MODEL (tên model server phục vụ)")
+    if bool(MODAL_TOKEN_ID) != bool(MODAL_TOKEN_SECRET):
+        raise ValueError("MODAL_TOKEN_ID và MODAL_TOKEN_SECRET phải có đủ cả hai")
+    # One model at one place: pointing and reading use it (GROUND_HOST is ignored).
+    MODEL = MODAL_MODEL
+    OLLAMA_HOST = MODAL_URL
+# What the start-up log shows as the model's place.
+LLM_PLACE = f"Modal {MODAL_URL}" if LLM_PROVIDER == "modal" else OLLAMA_HOST
+
 # Optional separate pointing model (e.g. UI-TARS), best on ANOTHER GPU machine:
 # GROUND_HOST = its Ollama (IP, IP:port or URL). Empty GROUND_HOST = OLLAMA_HOST;
 # empty GROUND_MODEL = MODEL. A second model on the shared 12 GB GPU evicts
-# AgentOffice's model on every swap.
-GROUND_HOST = ollama_url(os.environ.get("GROUND_HOST", "")) or OLLAMA_HOST
-GROUND_MODEL = os.environ.get("GROUND_MODEL", "").strip() or MODEL
+# AgentOffice's model on every swap. With LLM_PROVIDER=modal both are the Modal model.
+GROUND_HOST = ("" if LLM_PROVIDER == "modal"
+               else ollama_url(os.environ.get("GROUND_HOST", ""))) or OLLAMA_HOST
+GROUND_MODEL = ("" if LLM_PROVIDER == "modal"
+                else os.environ.get("GROUND_MODEL", "").strip()) or MODEL
 GROUND_SHARED = GROUND_MODEL == MODEL and GROUND_HOST == OLLAMA_HOST
 # Prompt + answer format: 'tars' = click(start_box='(x,y)'), 'qwen' = {"point_2d"}.
 GROUND_STYLE = os.environ.get("GROUND_STYLE", "auto").strip().lower()

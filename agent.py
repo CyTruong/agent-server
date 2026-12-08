@@ -28,6 +28,8 @@ from config import (
     GROUND_NUM_CTX,
     GROUND_SHARED,
     GROUND_STYLE,
+    LLM_PLACE,
+    LLM_PROVIDER,
     MODEL,
     NUM_CTX,
     OLLAMA_HOST,
@@ -47,7 +49,10 @@ async def check_models() -> tuple:
     unreachable or lacks its model. (reading ok, pointing ok)."""
     import llm
 
-    print(f"[agent] đọc chữ: {MODEL} @ {OLLAMA_HOST} (ctx {NUM_CTX})")
+    if LLM_PROVIDER == "modal":
+        print(f"[agent] đọc chữ: {MODEL} @ {LLM_PLACE} (OpenAI API; ảnh chụp màn hình gửi tới Modal)")
+    else:
+        print(f"[agent] đọc chữ: {MODEL} @ {LLM_PLACE} (ctx {NUM_CTX})")
     if GROUND_SHARED:
         print("[agent] định vị: cùng model trên")
     else:

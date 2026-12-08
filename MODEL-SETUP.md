@@ -170,3 +170,40 @@ nếu máy GPU không trả lời, trừ khi `goi_y` + `nhan` khớp).
 
 Với UI-TARS, agent dùng câu hỏi `click(start_box=...)` và có thêm gợi ý chữ nhãn, cửa sổ
 (UI-TARS cần gợi ý này; Qwen thì không, xem §2).
+
+## 5. Tuỳ chọn: model chạy trên Modal (modal.com) thay cho Ollama
+
+`LLM_PROVIDER=modal`: **mọi** lần gọi model (đọc chữ, định vị, vai trò khung của
+`scan_form`) đi tới một model phục vụ trên Modal qua API kiểu OpenAI
+(`POST <MODAL_URL>/v1/chat/completions`; code ở `llm_modal.py`). `OLLAMA_*`, `GROUND_HOST`,
+`GROUND_MODEL` không dùng nữa; GPU của server rảnh cho AgentOffice.
+
+> **Ảnh chụp màn hình (dữ liệu nghiệp vụ) sẽ rời server tới Modal.** Chỉ bật khi chủ dữ
+> liệu đồng ý, và luôn bật proxy auth (endpoint công khai = ai có URL cũng gọi được).
+
+1. Dựng model trên Modal: mẫu `deploy/modal_vllm.py` (vLLM + Qwen3-VL-8B-Instruct, GPU
+   L40S, `requires_proxy_auth=True`) -> `modal deploy deploy/modal_vllm.py`, ghi lại URL.
+   Mẫu chưa deploy thử: kiểm lại phiên bản vLLM / model theo tài liệu Modal.
+2. Tạo proxy auth token: Modal dashboard -> Settings -> Proxy Auth Tokens (`wk-...`, `ws-...`).
+3. `.env` của linux-agent (xem `.env.example`, mục "model chạy trên Modal"):
+
+   ```
+   LLM_PROVIDER=modal
+   MODAL_URL=https://<workspace>--momo-llm-serve.modal.run
+   MODAL_MODEL=Qwen/Qwen3-VL-8B-Instruct
+   MODAL_TOKEN_ID=wk-...
+   MODAL_TOKEN_SECRET=ws-...
+   MODAL_TIMEOUT=300
+   ```
+4. `systemctl --user restart linux-agent`; log khởi động in
+   `đọc chữ: <model> @ Modal <url> (OpenAI API; ảnh chụp màn hình gửi tới Modal)`, rồi
+   `CẢNH BÁO: ...` nếu thiếu/sai token (401/403), model không có trên server, hoặc máy
+   Modal đang nguội (503: lần gọi đầu sẽ chờ nạp model, tới `MODAL_TIMEOUT`).
+
+Hành vi khi gọi: 503/502/504/429 (máy nguội, đang khởi động, quá tải) được thử lại tới hết
+thời gian; câu trả lời quá 150 s thì Modal trả 303 sang URL kết quả và agent tự theo; lỗi
+khác (401, 404...) báo ngay, chỉ kèm mã HTTP và lý do ngắn của server (không bao giờ kèm
+lời nhắc hay câu trả lời). `num_ctx` do server quyết (`--max-model-len`), không theo từng
+lần gọi. Đổi model thì bộ nhớ vai trò khung (`data/roles`) hỏi lại một lần.
+
+Quay về Ollama: `LLM_PROVIDER=ollama` (hoặc xoá dòng) rồi khởi động lại.

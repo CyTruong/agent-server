@@ -1,10 +1,12 @@
-"""The single gateway to Ollama: every call gets a timeout, so a stuck model can
-never hang a task. Reading goes to OLLAMA_HOST; pointing may go to another
-machine (GROUND_HOST), so there is one client per host."""
+"""The single gateway to the model: every call gets a timeout, so a stuck model can
+never hang a task. Ollama (default): reading goes to OLLAMA_HOST; pointing may go to
+another machine (GROUND_HOST), so there is one client per host. LLM_PROVIDER=modal:
+every call goes to the Modal endpoint (llm_modal.py), whatever the host."""
 import asyncio
 
 import ollama
 
+import config
 from config import LLM_TIMEOUT, OLLAMA_HOST
 
 _clients: dict[str, ollama.AsyncClient] = {}
@@ -27,6 +29,11 @@ async def chat(*, timeout: float = LLM_TIMEOUT, host: str | None = None, **kwarg
     global _busy
     _busy += 1
     try:
+        if config.LLM_PROVIDER == "modal":
+            import llm_modal
+            # a cold container loads the model first: never less than MODAL_TIMEOUT
+            return await asyncio.wait_for(llm_modal.chat(**kwargs),
+                                          timeout=max(timeout, config.MODAL_TIMEOUT))
         return await asyncio.wait_for(client(host).chat(**kwargs), timeout=timeout)
     finally:
         _busy -= 1
@@ -43,7 +50,10 @@ async def chat_idle(**kwargs):
 
 async def check(host: str, model: str, timeout: float = 5.0) -> str | None:
     """None when `host` answers and has `model`, else what is wrong (for the start-up
-    log). Never raises."""
+    log). Never raises. LLM_PROVIDER=modal: the Modal endpoint, whatever the host."""
+    if config.LLM_PROVIDER == "modal":
+        import llm_modal
+        return await llm_modal.check(model)
     try:
         listing = await asyncio.wait_for(client(host).list(), timeout=timeout)
     except Exception as e:  # noqa: BLE001 - unreachable, refused, TLS...
