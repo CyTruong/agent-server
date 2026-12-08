@@ -13,10 +13,17 @@ The answer and the prompt are screen content: neither is ever logged, and no err
 message carries them (only the HTTP status and the server's short reason)."""
 import asyncio
 import base64
+import re
 
 import httpx
 
 import config
+
+# Thinking is never on: every call asks the chat template to skip it, whatever the caller
+# says (Qwen3: enable_thinking; DeepSeek-style templates: thinking). Unknown template
+# variables are ignored by the templates, so both are always sent.
+NO_THINK = {"enable_thinking": False, "thinking": False}
+THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>\s*", re.S)
 
 RETRY_STATUS = {429, 502, 503, 504}
 RETRY_WAITS = (1.0, 2.0, 4.0, 8.0, 15.0)   # s between tries; the last repeats
@@ -111,6 +118,8 @@ def to_openai(messages: list) -> list:
 
 
 def payload(model: str, messages: list, think=None, options: dict | None = None) -> dict:
+    """The OpenAI request. `think` is accepted (ollama's argument) but never turns
+    thinking on."""
     body: dict = {"model": model, "messages": to_openai(messages), "stream": False}
     opts = options or {}
     for ours, theirs in (("temperature", "temperature"), ("top_p", "top_p"),
@@ -120,8 +129,7 @@ def payload(model: str, messages: list, think=None, options: dict | None = None)
             body[theirs] = opts[ours]
     if "max_tokens" not in body and config.MODAL_MAX_TOKENS > 0:
         body["max_tokens"] = config.MODAL_MAX_TOKENS
-    if not think and config.MODAL_THINK_OFF:
-        body["chat_template_kwargs"] = {"enable_thinking": False}
+    body["chat_template_kwargs"] = dict(NO_THINK)   # `think` is ignored: never on
     return body   # num_ctx: the server's (vLLM --max-model-len), not per call
 
 
@@ -173,12 +181,31 @@ async def chat(*, model: str, messages: list, think=None, options: dict | None =
         try:
             data = resp.json()
             choice = data["choices"][0]
-            text = (choice.get("message") or {}).get("content") or ""
+            message = choice.get("message") or {}
+            text = message.get("content") or ""
         except Exception:  # noqa: BLE001 - not the OpenAI shape
             raise ModalError(resp.status_code, "câu trả lời không đúng dạng OpenAI") from None
+        text = _without_thinking(text, message)
         return {"model": data.get("model", model), "done": True,
                 "done_reason": choice.get("finish_reason"),
                 "message": {"role": "assistant", "content": text}}
+
+
+def _without_thinking(text: str, message: dict) -> str:
+    """The answer alone: a <think> block the server left in it is dropped, and a server
+    that thought anyway (reasoning_content) is reported - never what it thought."""
+    stripped = THINK_BLOCK.sub("", text, count=1)
+    if stripped != text or message.get("reasoning_content") or message.get("reasoning"):
+        global _warned_thinking
+        if not _warned_thinking:
+            _warned_thinking = True
+            from agent_log import log
+            log("Modal: server vẫn trả phần suy nghĩ dù đã tắt thinking -> đã bỏ phần đó; "
+                "kiểm tra template / --reasoning-parser của model trên Modal")
+    return stripped
+
+
+_warned_thinking = False
 
 
 async def check(model: str, timeout: float = CHECK_TIMEOUT) -> str | None:

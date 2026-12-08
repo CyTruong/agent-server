@@ -206,4 +206,11 @@ khác (401, 404...) báo ngay, chỉ kèm mã HTTP và lý do ngắn của serve
 lời nhắc hay câu trả lời). `num_ctx` do server quyết (`--max-model-len`), không theo từng
 lần gọi. Đổi model thì bộ nhớ vai trò khung (`data/roles`) hỏi lại một lần.
 
+**Thinking luôn tắt**, không có biến để bật: mọi lần gọi gửi
+`chat_template_kwargs: {"enable_thinking": false, "thinking": false}`, kể cả khi nơi gọi xin
+`think` (suy nghĩ làm kết quả nhận diện kém đi và chậm hơn nhiều). Nếu server vẫn trả phần
+suy nghĩ (`<think>...</think>` trong câu trả lời, hoặc `reasoning_content`), agent bỏ phần đó,
+chỉ dùng câu trả lời, và ghi một dòng cảnh báo (không kèm nội dung) để sửa template /
+`--reasoning-parser` bên Modal. Nên chọn model bản *Instruct* (không suy nghĩ), như mẫu.
+
 Quay về Ollama: `LLM_PROVIDER=ollama` (hoặc xoá dòng) rồi khởi động lại.

@@ -28,7 +28,7 @@ def modal(monkeypatch):
     for name, value in {"LLM_PROVIDER": "modal", "MODAL_URL": URL, "MODAL_MODEL": MODEL,
                         "MODAL_TOKEN_ID": "wk-id", "MODAL_TOKEN_SECRET": "ws-secret",
                         "MODAL_AUTH": "headers", "MODAL_API_KEY": "", "MODAL_TIMEOUT": 5.0,
-                        "MODAL_THINK_OFF": True, "MODAL_MAX_TOKENS": 0}.items():
+                        "MODAL_MAX_TOKENS": 0}.items():
         monkeypatch.setattr(config, name, value)
     monkeypatch.setattr(llm_modal, "RETRY_WAITS", (0.0,))
     monkeypatch.setattr(llm_modal, "_clients", {})
@@ -71,14 +71,39 @@ def test_ollama_message_becomes_openai_with_pictures_first():
     assert parts[2]["text"] == "đọc"
     assert body["temperature"] == 0 and body["max_tokens"] == 64
     assert "num_ctx" not in json.dumps(body) and body["stream"] is False
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
 
 
-def test_text_only_message_stays_a_string_and_think_true_sends_nothing(monkeypatch):
+def test_text_only_message_stays_a_string(monkeypatch):
     monkeypatch.setattr(config, "MODAL_MAX_TOKENS", 300)
-    body = llm_modal.payload(MODEL, [{"role": "user", "content": "chào"}], think=True)
+    body = llm_modal.payload(MODEL, [{"role": "user", "content": "chào"}])
     assert body["messages"] == [{"role": "user", "content": "chào"}]
-    assert "chat_template_kwargs" not in body and body["max_tokens"] == 300
+    assert body["max_tokens"] == 300
+
+
+@pytest.mark.parametrize("think", [True, "high", None, False])
+def test_thinking_is_never_turned_on(modal, think):
+    """Whatever the caller asks (roles.py passes the skill's `think`), every call sent
+    to Modal asks the template to skip thinking."""
+    seen, handler = modal
+    handler(lambda r: answer())
+    ask(think=think)
+    assert json.loads(seen[0].content)["chat_template_kwargs"] == {
+        "enable_thinking": False, "thinking": False}
+
+
+@pytest.mark.parametrize("message", [
+    {"role": "assistant", "content": "<think>\nnhãn bên trái là...\n</think>\n\nMã số thuế"},
+    {"role": "assistant", "content": "Mã số thuế", "reasoning_content": "nhãn bên trái là..."},
+])
+def test_thinking_left_by_the_server_is_dropped_and_reported(modal, monkeypatch, message):
+    seen, handler = modal
+    logged = []
+    monkeypatch.setattr(llm_modal, "_warned_thinking", False)
+    monkeypatch.setattr("agent_log.log", logged.append)
+    handler(lambda r: httpx.Response(200, json={"choices": [{"message": message}]}))
+    assert ask()["message"]["content"] == "Mã số thuế"
+    assert len(logged) == 1 and "nhãn bên trái" not in logged[0]
 
 
 @pytest.mark.parametrize("auth,api_key,want", [

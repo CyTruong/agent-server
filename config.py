@@ -115,9 +115,7 @@ if MODAL_AUTH not in ("bearer", "headers"):
 MODAL_API_KEY = os.environ.get("MODAL_API_KEY", "").strip()
 # Least time ONE call may take: a cold Modal container loads the model first (minutes).
 MODAL_TIMEOUT = float(os.environ.get("MODAL_TIMEOUT", "300"))
-# think=false -> chat_template_kwargs {"enable_thinking": false} (Qwen3 templates);
-# false = never sent (a server that refuses unknown fields).
-MODAL_THINK_OFF = _flag("MODAL_THINK_OFF", "true")
+# Thinking is ALWAYS off on Modal (llm_modal.NO_THINK in every call): no setting.
 # max_tokens of every answer (0 = the server's default).
 MODAL_MAX_TOKENS = int(os.environ.get("MODAL_MAX_TOKENS", "0"))
 if LLM_PROVIDER == "modal":
