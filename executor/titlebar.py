@@ -111,6 +111,25 @@ def bar_part(strip: bytes, origin: tuple, win_box: tuple, scr_h: int,
         return None
 
 
+def next_line_top(strip: bytes, origin: tuple, win_box: tuple, scr_h: int,
+                  scr_w: int = 0) -> int | None:
+    """Screen y of the top of the line of text right UNDER the one taken for the
+    title (see _title_line skip), or None: where the window's own title line is when
+    the model's box began on a row of the window behind it."""
+    try:
+        im = _image(strip)
+        ox, oy = origin
+        x0, y0, x1, _ = win_box
+        box = (max(0, x0 - ox), max(0, y0 - oy - LINE_PAD),
+               min(im.width, x1 - ox), min(im.height, y0 - oy + round(TITLE_H * scr_h)))
+        if box[2] - box[0] < 16 or box[3] - box[1] < 8:
+            return None
+        line = _title_line(im.crop(box), _min_top(win_box, oy + box[1], scr_w, scr_h), skip=1)
+        return None if line is None else oy + box[1] + line[1]
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def bar_line(strip: bytes, origin: tuple, win_box: tuple, scr_h: int,
              scr_w: int = 0) -> tuple | None:
     """(x0, y0, x1, y1) on the SCREEN of the window's title line (icon + title text),
@@ -154,10 +173,12 @@ def _ink_box(im) -> tuple | None:
     return cols[0], rows[0], min(cols[-1] + 1, cols[0] + TEMPLATE_MAX_W), rows[-1] + 1
 
 
-def _title_line(im, min_top: int = 0) -> tuple | None:
+def _title_line(im, min_top: int = 0, skip: int = 0) -> tuple | None:
     """Box of the first line of ink from the top (the title: icon + text), not what
     lies under it (a toolbar inside a tall strip). Rows with a gap of up to
-    LINE_GAP px still belong to the line (kanji strokes)."""
+    LINE_GAP px still belong to the line (kanji strokes). skip=1: the line of text
+    AFTER that one (0.6.5: a box starting ~20 px too high puts a text row of the
+    window behind first - run 10, 「商品名」 read as the title of 「更新」)."""
     w, h = im.size
     px = im.load()
     ink = []
@@ -165,19 +186,44 @@ def _title_line(im, min_top: int = 0) -> tuple | None:
         row = [px[x, y] for x in range(w)]
         base = max(set(row), key=row.count)
         ink.append(sum(1 for v in row if abs(v - base) >= INK) >= ROW_INK_PX)
-    top = next((y for y in range(min(min_top, h), h) if ink[y]), None)
-    if top is None:
-        top = next((y for y in range(h) if ink[y]), None)
-    if top is None:
+    def line_from(start: int) -> tuple | None:
+        top = next((y for y in range(start, h) if ink[y]), None)
+        if top is None:
+            return None
+        bottom, gap = top, 0
+        for y in range(top, h):
+            if ink[y]:
+                bottom, gap = y, 0
+            else:
+                gap += 1
+                if gap > LINE_GAP:
+                    break
+        return top, bottom
+
+    found = line_from(min(min_top, h)) or line_from(0)
+    if found is None:
         return None
-    bottom, gap = top, 0
-    for y in range(top, h):
-        if ink[y]:
-            bottom, gap = y, 0
-        else:
-            gap += 1
-            if gap > LINE_GAP:
-                break
+    # A line too short for text (a border, or the bottom of the bar of the window
+    # just above: cascaded windows ~20 px apart, 2026-12-06) is passed over when a
+    # line of text follows it.
+    def text_from(start: int) -> tuple | None:
+        found = line_from(start)
+        first = found
+        while found is not None and found[1] - found[0] + 1 < ROW_MIN_H:
+            found = line_from(found[1] + 1)
+        return found if found is not None else first
+
+    found = text_from(found[0])
+    for _ in range(skip):
+        if found is None or found[1] + 1 >= h:
+            return None
+        nxt = text_from(found[1] + 1)
+        if nxt is None or nxt[1] - nxt[0] + 1 < ROW_MIN_H:
+            return None
+        found = nxt
+    if found is None:
+        return None
+    top, bottom = found
     line = im.crop((0, top, w, bottom + 1))
     lp = line.load()
     values = [lp[x, y] for y in range(line.height) for x in range(w)]
@@ -435,5 +481,5 @@ def reported(entry: str, title: str) -> str:
     return entry if "*" not in entry else title
 
 
-__all__ = ["TitleMemory", "strip_box", "bar_part", "choice_prompt", "parse_choice", "decide",
+__all__ = ["TitleMemory", "strip_box", "bar_part", "next_line_top", "choice_prompt", "parse_choice", "decide",
            "reported", "title_key", "text_rows"]

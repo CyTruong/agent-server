@@ -112,6 +112,17 @@ class MapStore:
             return None
         return self._maps.get(session_id, {}).get(map_id)
 
+    def touch(self, fmap: FormMap) -> None:
+        """`fmap` was just used (an operation on one of its boxes): the latest."""
+        maps = self._maps.get(fmap.session_id)
+        if maps is not None and fmap.map_id in maps:
+            maps.move_to_end(fmap.map_id)
+
+    def latest(self, session_id: str) -> FormMap | None:
+        """The map scanned or used last in the session, or None."""
+        maps = self._maps.get(session_id)
+        return next(reversed(maps.values())) if maps else None
+
     def clear(self, session_id: str | None = None) -> None:
         if session_id is None:
             self._maps.clear()

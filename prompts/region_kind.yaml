@@ -1,0 +1,90 @@
+# region_kind: the vision model says what ONE region of a window is (2026-12-07, trial).
+#
+# formscan finds the boxes from pixels; this skill asks the model about a box: one call
+# per box, two pictures of the same place - as it is, and with the box outlined - so
+# the outline never hides what it surrounds. The answer is a closed choice (a 9B model
+# answers yes/no questions about small crops badly - "is it an input?" was always no -
+# and numbered/closed choices well).
+#
+# Used by tools/region_kind_bench.py (accuracy against hand labels). Not wired into
+# scan_form: its result would go into a field of its own, never into `shape` (the
+# fingerprint must not depend on a model's answer).
+#
+# Measured 2026-12-07 (qwen3.5:9b on the server, 1.4-1.5 s a region, the same answers
+# on a second run):
+#   tuning set - 158 regions of the 更新 dialog + 受発注同時入力 (native captures; the
+#     prompt was adjusted on them): model 98 %, formscan's shape 97 %, both agreeing on
+#     138 regions - all right; checked 13/13, enabled 18/18.
+#   validation - 54 regions of the menu and the 出荷票 preview (report JPEGs enlarged
+#     x1.5, never used for tuning): model 74 % (89 % counting checkbox = option_button),
+#     formscan 52 % (printed table cells of the preview taken for inputs); agreeing on
+#     27 - 26 right.
+
+version: 4                # v1: labels named as the control beside them (84 %); v2: 94 %,
+                          # text on the plain background taken for a box (the red outline);
+                          # v3: 97 %, dark caption blocks taken for selected toggles
+
+model:
+  name: qwen3.5:9b          # the shared model (AgentOffice's Ollama, 127.0.0.1:11435)
+  think: false
+  options:
+    num_ctx: 8192
+    temperature: 0
+
+crop:
+  context_px: 48            # px of the window kept around the box on every side
+  zoom: 3                   # both pictures enlarged this much (cubic)
+  min_side: 160             # px: a picture smaller than this (after zoom) is enlarged more
+  mark:
+    color_bgr: [0, 0, 255]  # red
+    thickness: 2            # px, drawn just OUTSIDE the box (its own border stays visible)
+    gap: 2                  # px between the box and the outline
+
+kinds:                      # the answers allowed, with what the model is told about each
+  button: a push button you click to run a command (raised or flat, with text and/or an icon)
+  text_input: a box that holds a value (text, code or number) - one you type into, or one that only shows a value
+  date_input: a date box, usually with year / month / day parts and a small calendar or arrow button at its right end
+  dropdown: a box with a down-arrow (▾ / ⌄) at its right end that opens a list
+  checkbox: a small square that can be ticked (✓)
+  option_button: one of a group of choices where one is selected (round radio buttons, or side-by-side toggle boxes like '0:不要' / '1:必要' - the selected one is filled dark / coloured with light text, so it is checked)
+  label: text that names something (a field's caption, often on a coloured block, a title, or small hint text such as a shortcut 'F1' / 'Ctrl+G')
+  table_cell: a cell of a table / grid of rows and columns
+  icon: a small picture or symbol on its own (an arrow of a scroll bar, a small image)
+  status_bar: a pane of the window's status bar at the bottom (e.g. 'CAPS', 'NUM')
+  other: none of the above
+
+prompt: |
+  You are given TWO pictures of the same small part of a Windows application window.
+  Picture 1 is the part as it is. Picture 2 is the same part with ONE region outlined
+  in red (the red line is drawn just outside the region; it is not part of the window).
+  Say what that outlined region is. Look at its shape, border, background, the text or
+  symbol in it, and what is around it (the label next to it, the row it is in).
+
+  Name the outlined region ITSELF, not the control it belongs to or sits next to:
+  - text outside a checkbox's small square (the checkbox's caption, to its right) is a
+    "label" - only the small square itself is a "checkbox";
+  - a caption on a coloured block at the left of a value box, in a form of such pairs,
+    is a "label" - not a "table_cell", even when the blocks line up in rows. A
+    "table_cell" lies inside a grid that has column headings above and repeated rows;
+  - a box holding a value next to such a caption is a "text_input" (or date_input /
+    dropdown), not a "table_cell".
+  - text written straight on the window's plain background, with no border or
+    background of its own (look at picture 1: the red line of picture 2 is NOT a
+    border), is a "label" - grey (faded) text too. A text_input has its own border
+    or white background in picture 1.
+  - a dark or coloured block whose text NAMES the field to its right (受渡条件, 得意先)
+    is a "label", whatever its colour. An "option_button" offers a CHOICE (its text
+    is a value such as '0:不要' / '1:必要') and sits beside its sibling choices.
+  - the text of a window's or dialog's title bar is a "label".
+
+  Choose "kind" from exactly these values:
+  {kinds}
+
+  Also answer:
+  - "checked": for a checkbox or option_button, true if it is ticked / selected,
+    false if not; null for anything else.
+  - "enabled": false if the region is drawn greyed out / faded (disabled, cannot be
+    used), true if it is drawn normally; null if you cannot tell.
+
+  Answer with ONLY one JSON object, no other text:
+  {{"kind": "...", "checked": null, "enabled": true}}

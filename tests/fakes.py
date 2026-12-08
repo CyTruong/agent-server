@@ -136,6 +136,8 @@ class FakeModels:
         self.choice = ""                   # answer about a title bar strip (JSON)
         self.confirm = "KHONG"             # "is the field exactly «value»?"
         self.inactive = ""                 # "which window IS active?" (JSON like a window)
+        self.toggles = ""                  # unsure check boxes: {"1": {"tick":..,"khoa":..}}
+        self.role = '{"kind": "label", "checked": null, "enabled": true}'   # region_kind
         self.calls = []
 
     def install(self, monkeypatch):
@@ -145,8 +147,10 @@ class FakeModels:
         monkeypatch.setattr(actions_mod, "HOVER_S", 0)
         monkeypatch.setattr(actions_mod, "RUN_DELAY", 0)
         monkeypatch.setattr(actions_mod, "CARET_GAP", 0)
+        monkeypatch.setattr(actions_mod, "CARET_WAIT", 0)
         monkeypatch.setattr(actions_mod, "MO_APP", {"notepad.exe": "notepad"})
         monkeypatch.setattr(grounding, "SAVE_IMAGES", False)
+        monkeypatch.setattr(actions_mod, "ROLE_KIND", False)   # tests that want it turn it on
         return self
 
     async def chat(self, **kw):
@@ -169,7 +173,8 @@ class FakeModels:
             text = self.run_text
         elif prompt == actions_mod.KIND_PROMPT:
             text = self.kind
-        elif prompt.startswith(actions_mod.LABEL_PROMPT[:30]):
+        elif (prompt.startswith(actions_mod.LABEL_PROMPT[:30])
+              or prompt == actions_mod.TITLE_READ_PROMPT):
             # a list: one answer per reading, in turn (the last one stays)
             if isinstance(self.label, list):
                 text = self.label.pop(0) if len(self.label) > 1 else self.label[0]
@@ -190,6 +195,11 @@ class FakeModels:
             text = self.choice.pop(0) if isinstance(self.choice, list) else self.choice
         elif prompt.startswith("This is a Windows screenshot. The window titled"):
             text = self.inactive                       # "which window IS active?"
+        elif prompt == actions_mod.TOGGLE_PROMPT:
+            text = self.toggles
+        elif prompt.startswith("You are given TWO pictures"):     # region_kind
+            self.roles_asked = getattr(self, "roles_asked", 0) + 1
+            text = self.role(kw["messages"][0]["images"]) if callable(self.role) else self.role
         elif "có đúng NGUYÊN VĂN" in prompt:
             text = self.confirm
         elif prompt.startswith("Trên màn hình có thấy"):

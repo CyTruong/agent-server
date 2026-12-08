@@ -8,3 +8,6 @@ executor_keys.json
 executor_keys.json.tmp
 # reports from AgentOffice runs (screenshots = business data)
 reports/
+
+# screen profiles learnt on the server (design §4.1) - never in git
+data/

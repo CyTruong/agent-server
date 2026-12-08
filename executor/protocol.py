@@ -10,10 +10,10 @@ V = 2
 
 # Skills this machine carries out (sent in `hello.skills`).
 SKILLS = ("type", "select", "click", "check", "key", "read", "wait", "screenshot", "open_window",
-          "scan_form")
+          "scan_form", "move_pointer")
 # Skills that act on a box of a scan_form map when the target names one
 # (target.component, 2026-12-05).
-COMPONENT_SKILLS = ("type", "select", "check", "click", "read")
+COMPONENT_SKILLS = ("type", "select", "check", "click", "read", "move_pointer")
 ALSO_SHOOT_MAX = 5
 # Once one of these has touched the software it is never repeated (§5.2).
 NOT_REPEATABLE = ("click", "key")

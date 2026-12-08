@@ -1,0 +1,172 @@
+# Hand labels for tools/region_kind_bench.py (2026-12-07). Keyed by fixture, then by
+# the formscan component id (scanner 0.6.1) - or, for table cells, by a point inside
+# the cell (ids of cells are not looked up by hand).
+#
+# kind: the right answer; also: other answers accepted (the region is ambiguous);
+# checked / enabled: only where they matter (toggles, greyed buttons).
+#
+# text_input covers both boxes typed into and boxes that only show a value: their
+# pixels are the same in Steel Office Sim, neither pixels nor a model can tell them apart.
+
+steel_koshin_dialog.png:          # the 更新 dialog (AgentOffice run 4)
+  1: {kind: label}                                # the title 更新
+  2: {kind: checkbox, checked: true, enabled: true}     # 出荷票 (Win11 filled ✓)
+  3: {kind: label}
+  4: {kind: checkbox, checked: false, enabled: false}   # 発注書
+  5: {kind: label, enabled: false}
+  6: {kind: button}                               # 計上して発行 (F1), focused
+  7: {kind: checkbox, checked: false, enabled: false}
+  8: {kind: label, enabled: false}
+  9: {kind: checkbox, checked: false, enabled: false}
+  10: {kind: label, enabled: false}
+  11: {kind: button}
+  12: {kind: checkbox, checked: false, enabled: true}   # EXCEL加工指示書
+  13: {kind: label}
+  14: {kind: checkbox, checked: false, enabled: false}
+  15: {kind: label, enabled: false}
+  16: {kind: button}
+  17: {kind: checkbox, checked: false, enabled: false}
+  18: {kind: label, enabled: false}
+  19: {kind: checkbox, checked: false, enabled: true}
+  20: {kind: label}
+  21: {kind: button}
+  22: {kind: checkbox, checked: false, enabled: true}
+  23: {kind: label}
+  24: {kind: button}
+  25: {kind: checkbox, checked: true, enabled: true}    # Perlessフォルダを作成して計上
+  26: {kind: label}
+  27: {kind: checkbox, checked: false, enabled: true}
+  28: {kind: label}
+
+steel_run1_buoc14_sunpo_filled.png:   # 受発注同時入力, header and row 001 filled (run 1)
+  1: {kind: button}                   # 登録 … the toolbar
+  2: {kind: button}
+  3: {kind: button, enabled: false}   # 削除, greyed
+  4: {kind: button}
+  5: {kind: button}
+  6: {kind: button}
+  7: {kind: button}
+  8: {kind: button}
+  9: {kind: button}
+  10: {kind: button}
+  11: {kind: button}
+  12: {kind: button}
+  13: {kind: button}
+  14: {kind: button, enabled: false}  # 売上, greyed
+  15: {kind: button}
+  16: {kind: button}
+  17: {kind: button}
+  18: {kind: button}
+  19: {kind: button}
+  20: {kind: button}
+  21: {kind: icon, also: [button]}    # the icon of その他, the button cut by the window's edge
+  22: {kind: button, also: [label]}   # その他, the text of that cut button
+  23: {kind: label}                   # F1 … Ctrl+? hints under the toolbar
+  24: {kind: label}
+  25: {kind: label}
+  26: {kind: label}
+  27: {kind: label}
+  28: {kind: label}
+  29: {kind: label}
+  30: {kind: label}
+  31: {kind: label}
+  32: {kind: label}
+  33: {kind: label}
+  34: {kind: label}
+  35: {kind: label}
+  36: {kind: label}
+  37: {kind: label}
+  38: {kind: label}
+  39: {kind: label}
+  40: {kind: label}
+  41: {kind: label}
+  42: {kind: label}
+  43: {kind: label}
+  44: {kind: label}                   # 受注NO
+  45: {kind: text_input}
+  46: {kind: button}                  # リピート
+  47: {kind: label}                   # 受注日
+  48: {kind: date_input}
+  49: {kind: label}                   # 指定納期
+  50: {kind: date_input}
+  51: {kind: label}                   # 出荷予定日
+  52: {kind: date_input}              # pink: the field in error / focused
+  53: {kind: button, also: [date_input, dropdown, icon]}   # its calendar button, cut apart
+  54: {kind: label}                   # 得意先
+  55: {kind: text_input}
+  56: {kind: text_input}              # (株)立松鉄工, the name shown
+  57: {kind: text_input, also: [label]}   # 税抜
+  58: {kind: label}                   # 担当者
+  59: {kind: text_input}
+  60: {kind: text_input}
+  61: {kind: label}                   # 部門
+  62: {kind: text_input}
+  63: {kind: text_input}
+  64: {kind: label}                   # 相手先NO
+  65: {kind: text_input}
+  66: {kind: label}                   # 納品先
+  67: {kind: text_input}
+  68: {kind: text_input}
+  69: {kind: label}                   # ミルシート
+  70: {kind: text_input}
+  71: {kind: option_button, checked: true, also: [button]}    # 0:不要, selected (dark)
+  72: {kind: option_button, checked: false, also: [button]}   # 1:必要
+  73: {kind: label}                   # 現品票枚数
+  74: {kind: text_input}
+  75: {kind: label}                   # 手配区分
+  76: {kind: text_input}
+  77: {kind: text_input}
+  78: {kind: label}                   # 保管場所
+  79: {kind: text_input}
+  80: {kind: text_input}
+  81: {kind: label}                   # 受渡条件
+  82: {kind: text_input}
+  83: {kind: text_input}
+  84: {kind: label}                   # 指定納期 (left)
+  85: {kind: date_input}
+  86: {kind: label}                   # 納期回答日
+  87: {kind: date_input}
+  88: {kind: label}                   # 受渡条件
+  89: {kind: text_input}
+  90: {kind: text_input}
+  283: {kind: label}                  # 備考
+  284: {kind: text_input}
+  285: {kind: label}                  # 金額/消費税/総合計
+  286: {kind: text_input}
+  287: {kind: text_input}
+  288: {kind: text_input}
+  289: {kind: label}                  # 数量/重量/総m
+  290: {kind: text_input}
+  291: {kind: text_input}
+  292: {kind: text_input}
+  293: {kind: label}                  # 原価/粗利/粗利率
+  294: {kind: text_input}
+  295: {kind: text_input}
+  296: {kind: text_input}
+  297: {kind: label}                  # 入力担当者
+  298: {kind: text_input}
+  299: {kind: text_input}
+  300: {kind: label}                  # 金額/消費税/総合計
+  301: {kind: text_input}
+  302: {kind: text_input}
+  303: {kind: text_input}
+  304: {kind: label}                  # 得意先備考1
+  305: {kind: text_input}
+  306: {kind: label}
+  307: {kind: text_input}
+  308: {kind: label}
+  309: {kind: text_input}
+  310: {kind: icon, also: [button]}    # the scroll bar's right arrow
+  311: {kind: status_bar, also: [label, other]}   # CAPS
+  312: {kind: status_bar, also: [label, other]}   # NUM
+  cells:                              # table cells, by a point in them
+    "85,254": {kind: table_cell, also: [text_input]}     # SS400
+    "250,254": {kind: table_cell, also: [text_input]}    # チャンネル アナアケ
+    "808,254": {kind: table_cell, also: [dropdown]}      # kg ▾
+    "745,254": {kind: table_cell, also: [text_input]}    # 0.000
+    "1110,260": {kind: table_cell, also: [text_input]}   # 行摘要, empty
+    "85,312": {kind: table_cell, also: [text_input]}     # row 002, empty
+    "85,292": {kind: table_cell, also: [text_input]}     # 24-6575150A
+    "45,273": {kind: table_cell, also: [text_input]}     # 11 自加工
+    "1192,292": {kind: table_cell, also: [text_input, checkbox]}   # 付箋, a small white box
+    "1050,292": {kind: table_cell, also: [text_input]}   # 枚数 0

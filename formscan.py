@@ -59,6 +59,19 @@ LOCATE_MIN = 0.8      # template score for "the scanned window is there"
 VERIFY_MIN = 0.8      # edge agreement for "the box still looks as scanned"
 VERIFY_SEARCH = 6     # px the box may have moved since the window was located
 VALUE_SHAPES = frozenset({"input_box", "dropdown", "grid_cell", "small_square", "radio"})
+# --- check boxes, option buttons, grey labels, flat buttons (0.6.1, AgentOffice report
+# run 4 of 2026-12-06: the 更新 dialog of Steel Office Sim) -------------------------
+SCANNER_VERSION = "0.6.5"   # result.form.scanner: the rules changed -> the fingerprint too (0.6.5: labels by borders)
+TICK_MARK = (0.04, 0.5)   # light share inside a FILLED square: the white ✓ of a ticked box
+TICK_INK = (0.12, 0.6)    # dark share inside a LIGHT box: a drawn ✓ / dot (classic theme)
+CLEAR_INK = 0.03          # ... at most this: an empty box
+EDGE_ON, EDGE_OFF = 70, 45  # border / fill darker than the background by: >= enabled,
+                          # <= disabled (greyed); between: asked (look "unsure")
+STRAIGHT = 0.55           # share of a square's sides in its border colour (a circle: ~0.4)
+FAINT = 40                # grey text: this much darker than the background (dark text: < 110)
+GREY_FILL = 0.6           # ... filling at most this share of its box (a grey bar: all of it)
+BUTTON_MIN_H = 22         # a flat grey box this tall with centred text is a button (a status
+                          # bar pane - 'NUM', 16 px - is not)
 
 
 class ScanError(Exception):
@@ -74,6 +87,11 @@ class Component:
     look: list = field(default_factory=list)
     inner: list = field(default_factory=list)
     grid: dict | None = None
+    doubt: list = field(default_factory=list)   # what the pixels left unsure ("state",
+                                                # "disabled"): asked of the model, not wired
+    role: dict | None = None      # what the vision model says it is (executor/roles.py):
+                                  # {"kind", "agrees", "enabled", "checked"}; never in the
+                                  # fingerprint
 
     def wire(self) -> dict:
         out = {"id": self.id, "shape": self.shape, "box": [int(v) for v in self.box],
@@ -84,6 +102,8 @@ class Component:
             out["inner"] = list(self.inner)
         if self.grid is not None:
             out["grid"] = dict(self.grid)
+        if self.role is not None:
+            out["role"] = dict(self.role)
         return out
 
 
@@ -188,6 +208,7 @@ def detect(data, prior: Prior | None = None) -> Scan:
     hl, vl = line_masks(gray, sat)
     comps = _boxes(img, gray, hl, vl, sat)
     comps += _blocks(gray, sat, comps)
+    comps += _ticked(gray, sat, comps)
     comps = _dedupe(comps)
     _toggle_groups(gray, comps)
     if prior is not None and prior.gray.shape != gray.shape:
@@ -195,7 +216,7 @@ def detect(data, prior: Prior | None = None) -> Scan:
     notes: list = []
     left_out: list = []
     grids, comps = _grids(img, gray, hl, vl, comps, prior, notes, left_out)
-    comps += _text_runs(gray, comps, grids + [{"box": list(a)} for a in left_out])
+    comps += _text_runs(gray, comps, grids + [{"box": list(a)} for a in left_out], sat)
     if not comps:
         raise ScanError("no box found")
     if len(comps) > MAX_COMPONENTS:
@@ -308,8 +329,11 @@ def _boxes(img, gray, hl, vl, sat) -> list:
         # the border line around the region belongs to the box
         box = _snap(gray, (x - 2, y - 2, w + 4, h + 4), med)
         shape, look, inner = _classify(img, gray, box, med)
+        doubt: list = []
+        if shape in ("small_square", "radio"):
+            look, doubt = _toggle_look(gray, box)
         if shape:
-            out.append(Component(shape, box, look=look, inner=inner))
+            out.append(Component(shape, box, look=look, inner=inner, doubt=doubt))
     return out
 
 
@@ -349,6 +373,10 @@ def _classify(img, gray, box, med) -> tuple:
         corners = [gray[y, x], gray[y, x + w - 1], gray[y + h - 1, x], gray[y + h - 1, x + w - 1]]
         edge_mid = gray[y, x + w // 2]
         round_ = all(abs(int(c) - int(edge_mid)) > 30 for c in corners)
+        # Windows 11 rounds a check box's corners too: a square's sides stay straight
+        # in the border's colour over most of their length, a circle's do not.
+        if round_ and _straight(gray, box) >= STRAIGHT:
+            round_ = False
         return ("radio" if round_ else "small_square"), look, inner
     if h >= 6:
         third = max(1, core.shape[0] // 4)
@@ -367,9 +395,103 @@ def _classify(img, gray, box, med) -> tuple:
         return shape, look, inner
     if abs(top - bottom) >= GRADIENT:
         return "raised_button", look, inner
+    if med >= 200 and h >= BUTTON_MIN_H and _centred_text(gray, box):
+        return "raised_button", look, inner        # a flat (Windows 11) button
     if med >= 200:
         return "input_box", ["grey"], inner
     return "raised_button", look, inner
+
+
+def _straight(gray, box) -> float:
+    """Share of the top and left sides of a small box drawn in the colour of their
+    middle (min of the two)."""
+    x, y, w, h = box
+    top = gray[y, x:x + w].astype(int)
+    left = gray[y:y + h, x].astype(int)
+    return min(float(np.mean(np.abs(top - int(gray[y, x + w // 2])) <= 20)),
+               float(np.mean(np.abs(left - int(gray[y + h // 2, x])) <= 20)))
+
+
+def _ring_bg(gray, box) -> int:
+    """The grey just around a box (2 px out): the background it sits on."""
+    x, y, w, h = box
+    hh, ww = gray.shape
+    parts = []
+    if y - 2 >= 0:
+        parts.append(gray[y - 2, max(0, x):min(ww, x + w)])
+    if y + h + 1 < hh:
+        parts.append(gray[y + h + 1, max(0, x):min(ww, x + w)])
+    if x - 2 >= 0:
+        parts.append(gray[max(0, y):min(hh, y + h), x - 2])
+    if x + w + 1 < ww:
+        parts.append(gray[max(0, y):min(hh, y + h), x + w + 1])
+    parts = [p for p in parts if p.size]
+    return int(np.median(np.concatenate(parts))) if parts else 240
+
+
+def _enabled(contrast: int, look: list, doubt: list) -> None:
+    if contrast <= EDGE_OFF:
+        look.append("disabled")
+    elif contrast < EDGE_ON:
+        doubt.append("disabled")
+
+
+def _toggle_look(gray, box) -> tuple:
+    """(look, doubt) of a check box / option button with a light inside: "checked"
+    (a ✓ or dot drawn in it) or "unchecked", plus "disabled" when its border is
+    faint (greyed: 204 on 240, an enabled one 118). What the pixels cannot tell
+    goes into doubt (the pixel guess stays in look)."""
+    x, y, w, h = box
+    look, doubt = [], []
+    core = gray[y + 2:y + h - 2, x + 2:x + w - 2]
+    if core.size:
+        inside = int(np.percentile(core, 90))
+        ink = float((core.astype(int) < inside - 60).mean())
+        if ink <= CLEAR_INK:
+            look.append("unchecked")
+        elif TICK_INK[0] <= ink <= TICK_INK[1]:
+            look.append("checked")
+        else:
+            look.append("checked" if ink > TICK_INK[1] else "unchecked")
+            doubt.append("state")
+    edge = int(np.median(gray[y, x + 3:max(x + 4, x + w - 3)]))
+    _enabled(_ring_bg(gray, box) - edge, look, doubt)
+    return look, doubt
+
+
+def _ticked(gray, sat, have: list) -> list:
+    """Ticked check boxes drawn FILLED (Windows 11: an accent square with a white
+    ✓): no light inside to find as a box, and too small for _blocks - they were
+    glued to their label as text (AgentOffice run 4, 出荷票 / Perless…). A square
+    blob of SQUARE size, its outer ring all ink, a light mark of TICK_MARK share
+    inside (a kanji's outline like 国 is mostly light inside)."""
+    hh, ww = gray.shape
+    bg = _background(gray, have)
+    mask = ((gray.astype(int) < bg - FAINT) | (sat > 0)).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, _a = (int(v) for v in stats[i])
+        if not (SQUARE[0] <= w <= SQUARE[1] and SQUARE[0] <= h <= SQUARE[1] and abs(w - h) <= 2):
+            continue
+        if x < 1 or y < 1 or x + w >= ww or y + h >= hh:
+            continue
+        reg = lab[y:y + h, x:x + w] == i
+        ring = np.concatenate([reg[0, 2:-2], reg[-1, 2:-2], reg[2:-2, 0], reg[2:-2, -1]])
+        if ring.size == 0 or ring.mean() < 0.9:
+            continue
+        fill = int(np.median(gray[y:y + h, x:x + w][reg]))
+        core = gray[y + 2:y + h - 2, x + 2:x + w - 2]
+        light = float((core.astype(int) >= fill + 60).mean()) if core.size else 0.0
+        if not TICK_MARK[0] <= light <= TICK_MARK[1]:
+            continue
+        box = (x, y, w, h)
+        if any(_iou(box, c.box) > 0.5 for c in have):
+            continue
+        look, doubt = ["checked"], []
+        _enabled(_ring_bg(gray, box) - fill, look, doubt)
+        out.append(Component("small_square", box, look=look, doubt=doubt))
+    return out
 
 
 def _ink(gray_part: np.ndarray) -> np.ndarray:
@@ -737,6 +859,7 @@ def _grids(img, gray, hl, vl, comps: list, prior: Prior | None = None,
                         cells.append(Component("grid_cell", (px0, sy0, px1 - px0, sy1 - sy0),
                                                grid={"id": gid, "r": r, "c": c, "sub": s,
                                                      "part": p}))
+        cells = _merge_tall(hl, tiers, layout, cells, bar, notes, gid)
         scroll = bar is not None
         grids.append({"id": gid, "box": list(area),
                       "header": {"box": [hx, hy, hw, hh],
@@ -748,6 +871,81 @@ def _grids(img, gray, hl, vl, comps: list, prior: Prior | None = None,
         comps = [c for c in comps if not _contains(area, c.box, 2)]
         comps += cells
     return grids, comps
+
+
+def _sub_line(hl, cx, cw, y) -> bool:
+    """A horizontal line across a column (cx, cw) at y (±1 px)."""
+    x0, x1 = cx + 3, cx + cw - 3
+    if x1 - x0 < 4:
+        return False
+    return max(float(hl[yy, x0:x1].mean()) for yy in range(max(0, y - 1), min(hl.shape[0], y + 2))
+               ) >= ROW_LINE_SHARE
+
+
+def _merge_tall(hl, tiers, layout, cells, bar, notes, gid) -> list:
+    """One cell for the sub-rows of a column under a tall header cell, where most rows
+    have no line between those sub-rows while the other columns do (2026-12-06,
+    AgentOffice test1 step 20: 行摘要 is one text area two sub-rows high; its upper
+    half's middle is the area's top edge - the click missed, Ctrl+A spread). Rows
+    where no column shows the line (a shaded row: its lines too light) do not vote.
+    The merged cell keeps the top sub-row's grid position, `subs` lists the sub-rows
+    it covers; a column whose sub-rows are split differently is left as it is."""
+    t = len(tiers)
+    if t < 2:
+        return cells
+    rows_of: dict = {}
+    for r, s, sy0, sy1 in layout:
+        rows_of.setdefault(r, {})[s] = (sy0, sy1)
+    merges: dict = {}                            # (s, c) of the top sub-row -> [(s+k, c'), ...]
+    for s in range(t - 1):
+        upper, lower = tiers[s][2], tiers[s + 1][2]
+        for c, block in enumerate(upper):
+            if block not in lower or (bar is not None and block.box[0] >= bar[0]):
+                continue
+            c2 = lower.index(block)
+            others = [b for b in lower if b not in upper]
+            if not others:
+                continue
+            cx, _, cw, _ = block.box
+            voters = missing = 0
+            for subs in rows_of.values():
+                if s + 1 not in subs or s not in subs:
+                    continue
+                y = subs[s + 1][0]
+                seen = sum(_sub_line(hl, b.box[0], b.box[2], y) for b in others)
+                if 2 * seen < len(others):
+                    continue
+                voters += 1
+                missing += not _sub_line(hl, cx, cw, y)
+            if voters >= 2 and 2 * missing > voters:
+                top = next((k for k, v in merges.items() if v and v[-1] == (s, c)), (s, c))
+                merges.setdefault(top, []).append((s + 1, c2))
+                if top != (s, c):
+                    merges.pop((s, c), None)
+                notes.append(f"bảng {gid}: cột x {cx} gộp dòng con {s}-{s + 1} "
+                             f"(không có vạch ngăn ở {missing}/{voters} dòng)")
+    if not merges:
+        return cells
+    gone = set()
+    for (s, c), below in merges.items():
+        for r in rows_of:
+            top = [k for k in cells if k.grid["r"] == r and k.grid["sub"] == s and k.grid["c"] == c]
+            parts = [[k for k in cells if k.grid["r"] == r and k.grid["sub"] == s2
+                      and k.grid["c"] == c2] for s2, c2 in below]
+            got = [top] + [p for p in parts if p]
+            if len(got) < 2:
+                continue                          # the last row, partly shown
+            spans = [sorted((k.box[0], k.box[2]) for k in g) for g in got]
+            if any(sp != spans[0] for sp in spans[1:]):
+                continue
+            for k in top:
+                low = [next(m for m in g if m.box[0] == k.box[0]) for g in got[1:]]
+                x, y, w, _ = k.box
+                bottom = max(m.box[1] + m.box[3] for m in low)
+                k.box = (x, y, w, bottom - y)
+                k.grid["subs"] = [s] + [m.grid["sub"] for m in low]
+                gone.update(id(m) for m in low)
+    return [k for k in cells if id(k) not in gone]
 
 
 def _prior_cuts(prior: Prior, gid: str) -> dict:
@@ -873,10 +1071,19 @@ def _scrollbar(gray, tiers, y0, y1) -> tuple | None:
     return (x, x + w) if best >= 0.4 * len(col) and mode < 250 else None
 
 
-def _text_runs(gray, comps: list, grids: list) -> list:
+LINE_RUN = 40          # px: a straight run of ink this long is a line, not a letter
+
+
+def _text_runs(gray, comps: list, grids: list, sat=None) -> list:
     """Plain text outside every box (labels written without a block): its box only."""
     h_img, w_img = gray.shape
     ink = _ink(gray)
+    # Long straight lines (a window's border, a frame) are no text: a label 6 px from
+    # the window's left border was joined to it and dropped as one tall shape (0.6.5,
+    # run 10: 「得意先備考1:」 at the left edge of 受発注同時入力 had no text_run).
+    lines = (cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((LINE_RUN, 1), np.uint8))
+             | cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, LINE_RUN), np.uint8)))
+    ink[lines > 0] = 0
     cover = np.zeros_like(ink)
     for c in comps:
         x, y, w, h = c.box
@@ -894,6 +1101,27 @@ def _text_runs(gray, comps: list, grids: list) -> list:
         x, y, w, h, _ = (int(v) for v in stats[i])
         if 6 <= h <= 30 and w >= 6:
             out.append(Component("text_run", (x + 4, y + 1, max(1, w - 8), max(1, h - 2))))
+    # Grey text (the label of a disabled check box: 160 at its darkest on 240) is no
+    # ink above: found apart, look "grey" (0.6.1, report run 4: 送品案内書, 現品票…
+    # had no text_run, so the server could not tell whose box was whose).
+    bg = _background(gray, comps)
+    faint = ((gray.astype(int) < bg - FAINT) & (gray >= 110)).astype(np.uint8)
+    faint[cover > 0] = 0
+    if sat is not None:
+        faint[sat > 0] = 0                            # grey text is grey (an icon is not)
+    faint[cv2.dilate(joined, np.ones((3, 3), np.uint8)) > 0] = 0
+    if faint.any():
+        joined_f = cv2.dilate(faint, np.ones((3, 9), np.uint8))
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(joined_f, connectivity=8)
+        for i in range(1, n):
+            x, y, w, h, _ = (int(v) for v in stats[i])
+            if not (6 <= h <= 30 and w >= 6 and w <= MAX_W_SHARE * gray.shape[1]):
+                continue
+            count = int(faint[y:y + h, x:x + w][lab[y:y + h, x:x + w] == i].sum())
+            # glyphs leave gaps; a solid grey bar (a scroll bar's thumb) does not
+            if count >= 15 and count <= GREY_FILL * w * h:
+                out.append(Component("text_run", (x + 4, y + 1, max(1, w - 8), max(1, h - 2)),
+                                     look=["grey"]))
     return out
 
 
@@ -1004,13 +1232,16 @@ def _runs(shares: np.ndarray, lo: int, hi: int, outer: int, need: float = 0.6) -
 FRAME_NEED = 0.8      # a frame side is a step along this share of its length
 
 
-def find_window(gray: np.ndarray, approx: tuple, title_y: int | None = None) -> dict | None:
+def find_window(gray: np.ndarray, approx: tuple, title_y: int | None = None,
+                holds: tuple | None = None) -> dict | None:
     """The frame of the window roughly at `approx` (x0, y0, x1, y1) in a picture of
     it with some margin, and its client area (below the title bar: the first row
     not in the title bar's colour). The frame is the rectangle whose four sides are
     each a step along nearly all their length AND stop at the corners - a table's
     border inside spans only part of the window, a longer line behind the window
     (another window's edge) runs on past the corner. Nearest the rough box on a tie.
+    `holds` (x, y): only a frame around that point (a click on the title bar: the
+    white page inside 出荷票 プレビュー is a rectangle too, 2026-12-06).
     None when no such rectangle is there."""
     h_img, w_img = gray.shape
     x0, y0, x1, y1 = (int(v) for v in approx)
@@ -1042,9 +1273,13 @@ def find_window(gray: np.ndarray, approx: tuple, title_y: int | None = None) -> 
         for right in rights:
             if right - left < 40:
                 continue
+            if holds is not None and not (left <= holds[0] <= right):
+                continue
             for top in tops:
                 for bottom in bottoms:
                     if bottom - top < 30:
+                        continue
+                    if holds is not None and not (top <= holds[1] <= bottom):
                         continue
                     sides = (along(sx, left, top + 3, bottom - 2, True),
                              along(sx, right, top + 3, bottom - 2, True),

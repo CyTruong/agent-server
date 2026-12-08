@@ -50,6 +50,7 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
         self.touched = False   # an input reached the software during this action
         self.guard = None      # async (tool, args) run before each call; raises to refuse
         self.raw_frame = None
+        self.pointer = None    # screen point the mouse was last sent to (None: not known)
         self.img_w = self.img_h = self.scr_w = self.scr_h = 0
 
     def begin(self, task_id: str) -> None:
@@ -81,7 +82,9 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
         return (res.get("result") or {}).get("detail", "") or ""
 
     async def click(self, x: int, y: int, button: int = 1) -> None:
+        self.pointer = None
         await self.call("click", {"x": int(x), "y": int(y), "button": button})
+        self.pointer = (int(x), int(y))
 
     async def key(self, name: str) -> None:
         await self.call("key", {"name": name})
@@ -90,7 +93,20 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
         await self.call("hotkey", {"combo": combo})
 
     async def move(self, x: int, y: int) -> None:
+        self.pointer = None
         await self.call("move", {"x": int(x), "y": int(y)})
+        self.pointer = (int(x), int(y))
+
+    async def park(self, x: int, y: int) -> None:
+        """Move the mouse off a box just acted on, to a point the caller chose inside
+        the same window - without the guard's new look (a move presses nothing; the
+        look costs a screenshot and maybe a model call). 0.6.5: the pointer left on a
+        box covers its picture (field_shot)."""
+        guard, self.guard = self.guard, None
+        try:
+            await self.move(x, y)
+        finally:
+            self.guard = guard
 
     async def clear_clipboard(self) -> bool:
         """Empty the PC clipboard. False when it could not (old firmware/PC agent)."""

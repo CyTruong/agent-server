@@ -56,6 +56,11 @@ def cells(scan):
             for k in scan.components if k.grid}
 
 
+def doubts(scan):
+    """The notes of a scan but the merged sub-rows (C1, 2026-12-06)."""
+    return [n for n in scan.notes if "gộp dòng con" not in n]
+
+
 def erased(img):
     """The box of what _erase_selections painted over, or None."""
     out = F._erase_selections(img, cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
@@ -84,7 +89,7 @@ def assert_table_right(scan):
 def test_a_selection_under_the_header_is_no_header_tier(buoc13):
     scan = F.detect(buoc13)
     assert_table_right(scan)
-    assert scan.notes == []
+    assert doubts(scan) == []
 
 
 def test_a_selection_in_a_table_cell_is_painted_over(buoc13):
@@ -242,7 +247,7 @@ def test_a_header_that_changed_is_not_taken_from_the_scan_before(empty, buoc13, 
     other = empty.copy()
     other[200:240, 300:900] = (40, 120, 40)                # the header looks otherwise
     scan = F.detect(buoc13, prior_of(other))
-    assert scan.grids[0]["rows"][0]["box"][1] == 264 and scan.notes == []
+    assert scan.grids[0]["rows"][0]["box"][1] == 264 and doubts(scan) == []
     small = F.Prior(np.zeros((10, 10), np.uint8), [], [])  # another size: not used
     assert F.detect(buoc13, small).grids[0]["rows"][0]["box"][1] == 264
 

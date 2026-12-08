@@ -51,6 +51,7 @@ class Window:
                                 # read at full resolution), template (pixels)
     active: bool | None = None  # its title drawn as the active window's (None: unknown)
     bar_point: tuple | None = None   # screen point on its title text (a click there raises it)
+    contrast: int | None = None      # its title text's contrast (titlebar.bar_contrast), measured
 
     @property
     def composite(self) -> str | None:

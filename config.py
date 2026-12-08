@@ -32,7 +32,7 @@ OFFICE_URL = os.environ.get("OFFICE_URL", "")
 OFFICE_CA_FILE = os.environ.get("OFFICE_CA_FILE", "")
 # Machine keys (machine_key) of the paired devices. A secret: written 0600.
 EXECUTOR_KEYS = os.environ.get("EXECUTOR_KEYS", str(HERE / "executor_keys.json"))
-EXECUTOR_VERSION = "0.5.1"
+EXECUTOR_VERSION = "0.6.5"
 # `hello.group`: the machines of one linux-agent share its GPU, so AgentOffice runs one
 # run at a time per group. Default: this host's name (same for every paired device).
 EXECUTOR_GROUP = (os.environ.get("EXECUTOR_GROUP", "").strip() or socket.gethostname())[:128]
@@ -68,6 +68,9 @@ MO_APP = parse_apps(os.environ.get("MO_APP", "notepad.exe=notepad"))
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")
 LLM_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "180"))
 NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "8192"))
+# Width the screenshot is enlarged to when the model names the window in front (the
+# PC sends 1280x720; 0 = as sent). 1920: 4/4 vs 3/4 on the reports' screens, +2.6 s.
+WINDOW_READ_W = int(os.environ.get("WINDOW_READ_W", "1920"))
 
 
 def ollama_url(value: str, default_port: int = 11434) -> str:
@@ -115,6 +118,11 @@ if GROUND_COORD == "auto":
 # Screenshots hold business data and the protocol says the machine keeps none,
 # so saving them is off unless you are debugging.
 SAVE_IMAGES = _flag("SAVE_IMAGES", "false")
+# scan_form: what each box IS, said by the vision model in the background and kept per
+# screen (executor/roles.py, prompts/region_kind.yaml; 0.6.4). Box positions and kinds
+# only - never text or pictures.
+ROLE_KIND = _flag("ROLE_KIND", "true")
+ROLES_DIR = os.environ.get("ROLES_DIR", str(HERE / "data" / "roles"))
 IMAGE_DIR = os.environ.get("IMAGE_DIR", "debug_images")
 DEBUG = _flag("AGENT_DEBUG", "false")
 

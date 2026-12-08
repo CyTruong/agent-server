@@ -25,13 +25,14 @@ from io import BytesIO
 import re
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any
 
 import formscan
+import numpy as np
 from agent_log import log
-from config import INPUT_TOOLS, MO_APP
+from config import INPUT_TOOLS, MO_APP, ROLE_KIND, WINDOW_READ_W
 from imaging import (
     CHANGE_GRID,
     changed_box,
@@ -57,7 +58,9 @@ from regions import around
 from screen import DeviceError
 from typing_input import split_for_type
 
+from . import roles as roles_mod
 from .formmap import FormMap, MapStore, new_map_id
+from . import lessons as learn
 from .protocol import (
     ALSO_SHOOT_MAX,
     COMPONENT_SKILLS,
@@ -68,21 +71,24 @@ from .protocol import (
     error,
 )
 from .titlebar import (
+    TITLE_H,
     CHOICE_MIN,
     TitleMemory,
     bar_contrast,
     bar_line,
+    LINE_PAD,
     bar_part,
     choice_prompt,
     decide,
+    next_line_top,
     parse_choice,
     strip_box,
     text_rows,
 )
 from .window import (
     DIALOG_BODY_PROMPT,
-    TASKBAR_TOP,
     SAME_WINDOW_IOU,
+    TASKBAR_TOP,
     WINDOW_PROMPT,
     Window,
     dash_entries,
@@ -118,6 +124,14 @@ MODIFIERS = frozenset({"ctrl", "control", "alt", "shift"})
 FORBIDDEN_KEYS = frozenset({"win", "meta", "windows", "lwin", "rwin"})
 
 # --- prompts for the vision model (it is never told the expected value) --------
+# A title bar read back around a point: as wide to the left as to find a title at the
+# bar's left end, and a prompt that leaves the language to the picture (LABEL_PROMPT
+# asks for Vietnamese accents: an empty bar came back as 'Chức năng', run 9).
+BAR_READ_LEFT, BAR_READ_RIGHT = 900, 300
+TITLE_READ_PROMPT = ("Copy EXACTLY every piece of text visible in the image, in whatever language "
+                     "it is written (Japanese, English, Vietnamese...), top to bottom, one line "
+                     "each. No explanation, no added words. No text at all: answer nothing.")
+READ_QUOTE_MIN = 0.3      # a reading this close to some window name is quoted in a reason
 LABEL_PROMPT = ("Chép lại NGUYÊN VĂN mọi chữ nhìn thấy trong ảnh, đúng dấu tiếng Việt, theo thứ "
                 "tự từ trên xuống, mỗi dòng một dòng. Không giải thích, không thêm chữ.")
 EMPTY_MARK = "(trống)"
@@ -211,6 +225,28 @@ BRING_FORWARD = frozenset({"click", "type", "select", "check", "key"})
 # (checked right after); `key` has no element: the target's title bar is clicked first.
 SWITCH_BY_ELEMENT = frozenset({"click", "type", "select", "check"})
 ACTIVE_CONTRAST = 200     # a title bar's text this strong: the active window (titlebar.bar_contrast)
+# Under ACTIVE_CONTRAST two windows are compared: the one whose title text is this much
+# stronger is the active one. Windows 11 draws the active 受発注同時入力's small title
+# ~174 natively, the greyed menu ~140 (run 9, 2026-12-07): both under 200, so the
+# model's first pick won, wrong half the time.
+CONTRAST_LEAD = 20
+# s a way of bringing target.window up takes (click + a new look, ~10-15 s; the pointing
+# model + reading back + that, ~20 s): with less left of timeout_s it is not tried,
+# wrong_window is answered at once (run 9: a `key` ran out its 30 s instead).
+BRING_WAY_S = {"seen": 12, "pointed": 20}
+WAS_THERE = 0.85        # edges of a window's area alike before / after: it was on screen already
+SAME_TITLE = 0.6         # titles this alike (SequenceMatcher on _norm) name one window
+SAME_BAR_PX = 6           # two title lines this close are one (cascaded windows: ~20 px apart)
+TOGGLE_MAX = 12          # scan_form: unsure check boxes asked about in one picture, at most
+TOGGLE_ZOOM = 3         # ... each enlarged this much
+TOGGLE_PROMPT = (
+    "Ảnh gồm các mảnh nhỏ cắt từ một cửa sổ Windows, mỗi mảnh có SỐ màu đỏ ở trên. Mỗi mảnh "
+    "là một ô tick (check box) hoặc nút chọn tròn (radio), kèm chữ bên phải nó. Với mỗi số, "
+    "cho biết: tick = ô đang được tick/chọn (có dấu ✓ hoặc chấm bên trong, hay ô tô đậm có dấu "
+    "✓), khoa = ô bị mờ/khoá (viền và chữ xám nhạt, không bấm được). Trả về DUY NHẤT một JSON "
+    'dạng {"1": {"tick": true, "khoa": false}, "2": {...}}; không chắc thì để null.')
+TITLE_REACH = 0.15        # share of the screen above a window's box where its title bar may be
+                          # (the model's box can leave the bar out: report 2026-12-06 3.A)
 SNAP_W, SNAP_H = 200, 36
 # type / select: when the point found fails these checks and the operation names its
 # label, the input right of that label is looked for instead.
@@ -236,6 +272,15 @@ SCAN_WIDE_SHARE = 0.2   # ... or this share of the box's longer side, if more
 STRICT_LOCATE = 0.9     # the scanned picture matches this well: the window is known, no model
 COMPONENT_MARGIN = 8    # px around a box compared with the scan before it is pressed
 SHOT_PAD = 4            # px around a box in its picture (field_shot)
+# 0.6.5 (run 10): the mouse left on a box is moved off it before its picture, to a
+# blank point of the map (no box, no table: nothing lights up under it) this far away;
+PARK_STEPS = (30, 60, 100, 160)
+PARK_CLEAR = 4          # px kept between the point and any box
+# and the blinking text caret (~0.5 s on, ~0.5 s off) is left out of the picture of a
+# field just typed into: a second picture CARET_WAIT s later, the one without it sent.
+CARET_WAIT = 0.55
+CARET_W = 4             # px: the two pictures differ only in a strip this narrow...
+CARET_H = 0.4           # ...and at least this share of the picture's height tall
 SHOT_UNION_PX = 300_000  # boxes this close together are captured in one shot
 TICK_INK = 0.12         # share of dark pixels inside a check box / radio: it is set
 TITLE_PART = 400        # px of a title bar, from its left, where the title text is
@@ -360,6 +405,99 @@ def same_command(seen: str | None, command: str) -> bool:
     return bool(lines) and lines[0] == fold(command)
 
 
+def caret_free(first: bytes, second: bytes) -> bytes:
+    """Of two pictures of one field taken CARET_WAIT s apart, the one without the
+    blinking text caret: when they differ only in a thin upright strip (the caret),
+    the lighter one there; any other difference -> the later picture (the field was
+    still changing). Run 10: 「三菱／1」 with the caret after the 1 read as 「三菱／」."""
+    try:
+        a, b = formscan.gray_of(first), formscan.gray_of(second)
+    except Exception:  # noqa: BLE001
+        return second
+    if a.shape != b.shape:
+        return second
+    diff = np.abs(a.astype(int) - b.astype(int)) > 60
+    if not diff.any():
+        return first
+    ys, xs = np.nonzero(diff)
+    if xs.max() - xs.min() + 1 > CARET_W or ys.max() - ys.min() + 1 < CARET_H * a.shape[0]:
+        return second
+    strip = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    return first if a[strip].mean() > b[strip].mean() else second
+
+
+def parse_toggles(text: str | None, count: int) -> dict:
+    """number -> (tick, locked), each True / False / None, from the answer to
+    TOGGLE_PROMPT; {} when it is not JSON."""
+    import json
+    if not text:
+        return {}
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return {}
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for k, v in data.items():
+        try:
+            n = int(str(k).strip())
+        except ValueError:
+            continue
+        if not 1 <= n <= count or not isinstance(v, dict):
+            continue
+        tick, locked = v.get("tick"), v.get("khoa")
+        out[n] = (tick if isinstance(tick, bool) else None,
+                  locked if isinstance(locked, bool) else None)
+    return out
+
+
+class Steps:
+    """Seconds spent per step of one operation, for the log."""
+
+    def __init__(self):
+        self._at = time.monotonic()
+        self._done: list = []
+
+    def mark(self, name: str) -> None:
+        now = time.monotonic()
+        self._done.append((name, now - self._at))
+        self._at = now
+
+    def __str__(self) -> str:
+        return ", ".join(f"{n} {s:.1f} s" for n, s in self._done) or "-"
+
+
+def window_image(frame: bytes) -> bytes:
+    """The screenshot shown to the model when it names the window in front, enlarged
+    to WINDOW_READ_W wide (the PC sends 1280x720). No new capture: the same pixels,
+    more of the model's image tokens per glyph. Measured 2026-12-07 on the 4 screens
+    of the reports of 2026-12-06 (qwen3.5:9b, num_ctx 8192): 1280 -> 3/4 right (the
+    cascaded windows named wrong), 1920 -> 4/4; ~2.6 s more per reading (1049 ->
+    2209 prompt tokens). Thinking was worse (2-3/4) and 15-150 s: not used.
+    Again on 8 screens (run 9 of 2026-12-07 added): the first reading 6/8 at 1280
+    and 6/8 at 1920, wrong on different screens; the reading asked again (which
+    window IS active) 4/4 right at 1920 where the first was wrong, 3/4 at 1280 -
+    so both stay at 1920, the two bars' contrasts deciding (CONTRAST_LEAD)."""
+    if not WINDOW_READ_W:
+        return frame
+    try:
+        from PIL import Image
+        im = Image.open(BytesIO(frame))
+        if im.width >= WINDOW_READ_W:
+            return frame
+        h = round(im.height * WINDOW_READ_W / im.width)
+        out = BytesIO()
+        im.convert("RGB").resize((WINDOW_READ_W, h), Image.BICUBIC).save(out, format="JPEG",
+                                                                        quality=90)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001
+        return frame
+
+
 def _confidence(verified: bool, text) -> float:
     if text is None:
         return 0.0
@@ -389,10 +527,19 @@ class Actions:
             device.maps = MapStore()
         self.maps = device.maps
         self._fmap: FormMap | None = None       # the map of target.component / scan_form
+        self._wmap: FormMap | None = None       # the session's latest map of target.window
+                                                # (an operation without a component)
+        self._deadline = 0.0                    # time.monotonic() when timeout_s runs out
         self._comp: formscan.Component | None = None   # the box acted on
         self._comp_origin: tuple | None = None  # where the client area is now (screen)
         self._comp_before: bytes | None = None  # the screenshot before the first input
         self._comp_patch: tuple | None = None   # the box's native capture (picture, x, y)
+        # where boxes of the maps are pressed, learnt from the operations (2026-12-06):
+        # kept with the device across sessions, in memory only
+        if not isinstance(getattr(device, "lessons", None), learn.Lessons):
+            device.lessons = learn.Lessons()
+        self.lessons = device.lessons
+        self._lesson: tuple | None = None       # (key, box, fx, fy, row, value hash) pressed
 
     async def run(self, op: Operation, allowed: list, processes: list | None = None) -> Outcome:
         """Carry out one operation within op.timeout_s. Never raises except on
@@ -406,7 +553,10 @@ class Actions:
         self._greyed = None
         self._field_frame = None
         self._fmap = self._comp = self._comp_origin = self._comp_before = None
+        self._wmap = None
         self._comp_patch = None
+        self._lesson = None
+        self._deadline = time.monotonic() + op.timeout_s
         self.d.guard = None if op.skill == "open_window" else self._guard
         try:
             await asyncio.wait_for(self._run(op, allowed, out), op.timeout_s)
@@ -419,6 +569,7 @@ class Actions:
             out.fail("device_error", "device_error", str(e))
         finally:
             self.d.guard = None
+        self._learn(out)
         if out.status != "ok" and op.capture != "none" and out.frame_after is None                 and self._started:
             # Show what the screen looks like now: after something reached the
             # software, and also when nothing did (a wait that timed out) - the
@@ -479,6 +630,8 @@ class Actions:
         if k == "key" and parse_combo(value) is None:
             raise ActionStop("unsupported", "key", f"key combination '{value}' is not supported "
                              "or not allowed")
+        if k == "move_pointer" and op.component is None:
+            raise ActionStop("failed", "missing_target", "move_pointer needs target.component")
         if k == "scan_form":
             if not op.window:
                 raise ActionStop("failed", "missing_target", "scan_form needs target.window")
@@ -505,7 +658,10 @@ class Actions:
             also = opt.get("also_shoot")
             if also is not None and not isinstance(also, list):
                 raise ActionStop("failed", "options", "also_shoot must be a list of box ids")
+            if opt.get("prev_ok") is not None and not isinstance(opt.get("prev_ok"), bool):
+                raise ActionStop("failed", "options", "prev_ok must be true/false")
             self._fmap, self._comp = fmap, box
+            self.maps.touch(fmap)
 
     async def _run(self, op: Operation, allowed: list, out: Outcome) -> None:
         self._check(op)
@@ -519,6 +675,7 @@ class Actions:
             win = await self._window(out.frame_after)
             self._report(win, allowed)
             return
+        self._wmap = self._window_map(op)
         if op.skill == "open_window":
             await self._open_window(op, out)
             return
@@ -556,8 +713,43 @@ class Actions:
             if changed_outside(before, after, self._expected_change(op, out)):
                 win_after = await self._window(after)
                 self._report(win_after, allowed)
-                if win_after and is_new_dialog(win, win_after, d.scr_w * d.scr_h, allowed):
+                if (win_after and is_new_dialog(win, win_after, d.scr_w * d.scr_h, allowed)
+                        and not self._was_there(before, after, win_after)):
                     out.dialogs = [await self._dialog(win_after)]
+
+    def _was_there(self, before: bytes | None, after: bytes, win: Window) -> bool:
+        """The window now in front was already on the screen, unchanged, before the
+        action: a window uncovered (the one under the window just closed) is no new
+        dialog - only its title turned active (report 2026-12-06 3.C: Steel Office
+        Sim's menu reported in `dialogs` after the last screen was closed)."""
+        if before is None or not win.box or not self.d.scr_w:
+            return False
+        try:
+            import cv2
+            a, b = formscan.gray_of(before), formscan.gray_of(after)
+        except Exception:  # noqa: BLE001
+            return False
+        if a.shape != b.shape:
+            return False
+        k = a.shape[1] / self.d.scr_w
+        x0, y0, x1, y1 = (int(round(v * k)) for v in win.box)
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(a.shape[1], x1), min(a.shape[0], y1)
+        if x1 - x0 < 20 or y1 - y0 < 20:
+            return False
+        ea = (cv2.Canny(a[y0:y1, x0:x1], 50, 150) > 0).astype(np.uint8)
+        eb = (cv2.Canny(b[y0:y1, x0:x1], 50, 150) > 0).astype(np.uint8)
+        if ea.sum() < 50 or eb.sum() < 50:
+            return False
+        kernel = np.ones((3, 3), np.uint8)
+        recall = float((eb & cv2.dilate(ea, kernel)).sum()) / float(eb.sum())
+        precision = float((ea & cv2.dilate(eb, kernel)).sum()) / float(ea.sum())
+        same = min(recall, precision)
+        if same >= WAS_THERE:
+            log(f"cửa sổ lên trước đã có sẵn trên màn hình trước thao tác (giống {same:.2f}) "
+                "-> không phải hộp thoại mới")
+            return True
+        return False
 
     def _expected_change(self, op: Operation, out: Outcome) -> tuple | None:
         """Where the action itself changes the screen, as 0..1 fractions: only the
@@ -599,14 +791,16 @@ class Actions:
         '受完/時間計上入力 - Steel Office Sim…' matched '*Steel Office Sim*' and the
         bar was never looked at). The "<tab> - <app>" form counts only for entries
         written that way ("* - Notepad").
-        With a scan_form map at hand (target.component, scan_form again): first the
-        map's own picture (_window_by_map) - no model when it is there and active."""
+        With a scan_form map at hand (target.component, scan_form again, or the
+        session's latest map of target.window - _window_map): first the map's own
+        picture (_window_by_map) - no model when it is there and active."""
         d = self.d
-        if self._fmap is not None and allowed is None:
-            win = await self._window_by_map(frame)
+        fmap = self._fmap or self._wmap
+        if fmap is not None and (allowed is None or (fmap is self._wmap and fmap.entry in allowed)):
+            win = await self._window_by_map(frame, fmap)
             if win is not None:
                 return win
-        win = parse_window(await d.ask([frame], WINDOW_PROMPT), d.scr_w, d.scr_h)
+        win = parse_window(await d.ask([window_image(frame)], WINDOW_PROMPT), d.scr_w, d.scr_h)
         if win is None:
             log("cửa sổ ở trước: model không đọc được")
             return None
@@ -615,13 +809,15 @@ class Actions:
         return await self._identify(frame, win, allowed, retry=True)
 
     async def _identify(self, frame: bytes, win: Window, allowed: list,
-                        retry: bool) -> Window:
+                        retry: bool, beat: int | None = None) -> Window:
         """The title bar of the window the model named, looked at closely (see
         _window). Its text contrast tells whether it is the ACTIVE window: two
         windows side by side (Steel Office Sim's menu and a screen) were named the
         wrong way round - the one named had a greyed title (live 2026-12-05). Then
         the model is asked once more which window is active; that other window
-        replaces it only when its own bar shows an active title."""
+        replaces it when its own bar shows an active title: over ACTIVE_CONTRAST,
+        or CONTRAST_LEAD stronger than the first one's (`beat`; Windows 11 draws a
+        small active title ~174, run 9 of 2026-12-07)."""
         d = self.d
         if not win.box or not allowed or not d.scr_w:
             return win
@@ -637,13 +833,17 @@ class Actions:
             win.bar_point = ((line[0] + line[2]) // 2, (line[1] + line[3]) // 2)
         raw = bar_part(strip, origin, win.box, d.scr_h, stretch=False, scr_w=d.scr_w)
         contrast = bar_contrast(raw) if raw else None
-        if contrast is not None and contrast < ACTIVE_CONTRAST:
+        win.contrast = contrast
+        stronger = (contrast is not None and beat is not None
+                    and contrast >= beat + CONTRAST_LEAD)
+        if contrast is not None and contrast < ACTIVE_CONTRAST and not stronger:
             if not retry:
                 win.active = False
                 return win
             log(f"cửa sổ ở trước: thanh tiêu đề trông KHÔNG hoạt động (tương phản {contrast}) "
                 "-> hỏi lại cửa sổ nào đang hoạt động")
-            other = parse_window(await d.ask([frame], inactive_prompt(win.title)), d.scr_w, d.scr_h)
+            other = parse_window(await d.ask([window_image(frame)], inactive_prompt(win.title)),
+                                 d.scr_w, d.scr_h)
             if other is not None and other.box:
                 if encloses(other.box, win.box):
                     # The application's outer frame (always active for Windows): the
@@ -651,15 +851,41 @@ class Actions:
                     if (await self._contrast_of(other) or 0) >= ACTIVE_CONTRAST:
                         win.active = False
                         log("cửa sổ ở trước: cửa sổ đã gọi tên là khung con đang mờ")
-                elif iou(other.box, win.box) < SAME_WINDOW_IOU:
-                    again = await self._identify(frame, other, allowed, retry=False)
-                    if again.active:
-                        log("cửa sổ ở trước: đã thấy cửa sổ đang hoạt động")
+                elif not self._same_window(other, win):
+                    again = await self._identify(frame, other, allowed, retry=False,
+                                                 beat=contrast)
+                    if again.active and not self._same_bar(again, win):
+                        log("cửa sổ ở trước: đã thấy cửa sổ đang hoạt động"
+                            + (f" (tương phản {again.contrast} so với {contrast})"
+                               if again.contrast is not None else ""))
                         win.active = False
                         self._greyed = win        # where it is, if it must be raised
                         return again
+                    weaker = (again.contrast is not None
+                              and contrast - again.contrast >= CONTRAST_LEAD)
+                    if weaker:
+                        # The model's second pick is drawn clearly paler: the first
+                        # one is the active window after all (174 against 140).
+                        win.active = True
+                        log(f"cửa sổ ở trước: cửa sổ model chỉ lần hai còn mờ hơn (tương phản "
+                            f"{again.contrast} so với {contrast}) -> giữ cửa sổ đã gọi tên")
+                    elif iou(other.box, win.box) >= SAME_WINDOW_IOU:
+                        # Cascaded windows (~20 px apart, boxes overlapping > 90 %): the
+                        # model names ANOTHER window as the active one and this one's
+                        # bar is greyed - two signals agree, it is not in front even
+                        # when that other bar could not be measured (0.6.1, report
+                        # 2026-12-06 3.B: a click aimed at 受発注同時入力 closed
+                        # 加工指示入力 in front of it). (One greyed measure alone is
+                        # not enough: the active 受発注 window measures 174.)
+                        win.active = False
+                        self._greyed = win
+                        log("cửa sổ ở trước: model chỉ một cửa sổ KHÁC chồng lên cửa sổ này "
+                            "-> cửa sổ đã gọi tên coi là KHÔNG ở trước")
         elif contrast is not None:
             win.active = True
+            if stronger:
+                log(f"cửa sổ ở trước: tiêu đề đậm hơn rõ rệt cửa sổ kia (tương phản {contrast} "
+                    f"so với {beat}) -> cửa sổ đang hoạt động")
         found = self.titles.find(strip, origin, win.box, screen)
         if found:
             key, title = found
@@ -672,18 +898,81 @@ class Actions:
         if bar is None:
             win.entry = window_allowed(win.title, allowed, loose=False)
             return win
-        d.save_debug("titlebar", bar)
-        title, choice = parse_choice(await d.ask([for_reading(bar, True)], choice_prompt(allowed)),
-                                     allowed)
+        title, entry = await self._read_bar(win, bar, allowed)
+        if not entry:
+            moved = await self._read_line_under(win, strip, origin, allowed)
+            if moved is not None:
+                title, entry = moved
         if title:
             win.title, win.source = title, "titlebar"
-        entry = decide(title, choice, allowed) or (self._title_entry(win, allowed) if title else None)
         if entry:
             win.entry, win.source = entry, "titlebar"
             self.titles.learn(entry, win.match([entry])[1] or title, strip, origin, win.box, screen)
             self._remember_place(win, screen)
             log("cửa sổ ở trước: đọc thanh tiêu đề ở độ phân giải gốc -> khớp danh sách")
         return win
+
+    async def _read_bar(self, win: Window, bar: bytes, allowed: list) -> tuple:
+        """(title as read, allowed entry or None) of one cut-out title line."""
+        d = self.d
+        d.save_debug("titlebar", bar)
+        title, choice = parse_choice(await d.ask([for_reading(bar, True)], choice_prompt(allowed)),
+                                     allowed)
+        entry = decide(title, choice, allowed)
+        if not entry and title:
+            entry = self._title_entry(replace(win, title=title), allowed)
+        return title, entry
+
+    async def _read_line_under(self, win: Window, strip: bytes, origin: tuple,
+                               allowed: list) -> tuple | None:
+        """The line read off the bar is no allowed window: the model's box may begin on
+        a row of text of the window BEHIND (run 10 of 2026-12-07: the 「更新」 dialog
+        right under the column headers of 受発注同時入力 - '名品名' read three `wait`s in
+        a row). The next line of text down is read once; when it is an allowed window,
+        the box's top moves there (title bar point, contrast and the learnt bar follow).
+        (title, entry) then, else None."""
+        d = self.d
+        top = next_line_top(strip, origin, win.box, d.scr_h, scr_w=d.scr_w)
+        if top is None:
+            return None
+        box = (win.box[0], max(0, top - LINE_PAD), win.box[2], win.box[3])
+        if box[3] - box[1] < 20:
+            return None
+        bar = bar_part(strip, origin, box, d.scr_h, scr_w=d.scr_w)
+        if bar is None:
+            return None
+        title, entry = await self._read_bar(win, bar, allowed)
+        if not entry:
+            log("cửa sổ ở trước: dòng chữ kế dưới cũng không phải cửa sổ trong danh sách")
+            return None
+        win.box = box
+        line = bar_line(strip, origin, box, d.scr_h, scr_w=d.scr_w)
+        if line:
+            win.bar_point = ((line[0] + line[2]) // 2, (line[1] + line[3]) // 2)
+        raw = bar_part(strip, origin, box, d.scr_h, stretch=False, scr_w=d.scr_w)
+        if raw:
+            win.contrast = bar_contrast(raw)
+        log("cửa sổ ở trước: dòng chữ đầu là của cửa sổ phía sau -> dòng kế dưới là thanh tiêu "
+            f"đề, khớp danh sách (đỉnh khung {win.box[1]})")
+        return title, entry
+
+    @staticmethod
+    def _same_window(a: Window, b: Window) -> bool:
+        """The model's second answer names the window of its first (boxes nearly the
+        same and titles alike - a whole-screen reading of kanji varies: '受発注即時入力'
+        for '受発注同時入力')."""
+        if iou(a.box, b.box) < SAME_WINDOW_IOU:
+            return False
+        ta, tb = _norm(a.title), _norm(b.title)
+        return bool(ta and tb) and SequenceMatcher(None, ta, tb).ratio() >= SAME_TITLE
+
+    @staticmethod
+    def _same_bar(a: Window, b: Window) -> bool:
+        """Two readings found the same title line (one window, not two)."""
+        if not a.bar_point or not b.bar_point:
+            return False
+        return (abs(a.bar_point[0] - b.bar_point[0]) <= SAME_BAR_PX
+                and abs(a.bar_point[1] - b.bar_point[1]) <= SAME_BAR_PX)
 
     def _remember_place(self, win: Window, screen: tuple) -> None:
         if win.entry and win.bar_point and win.box:
@@ -731,6 +1020,32 @@ class Actions:
                 return point
         return None
 
+    async def _target_bar_active(self, target: str) -> Window | None:
+        """For `wait`: target.window's learnt title bar still where it was last seen and
+        drawn active (over ACTIVE_CONTRAST) - the window in front, known by its pixels,
+        no model (0.6.5; run 10: each look cost ~12 s and three model calls). None:
+        look the usual way."""
+        d = self.d
+        screen = (d.scr_w, d.scr_h)
+        for entry, point, box in self.titles.places_for(target, screen):
+            sbox = strip_box(box, *screen)
+            strip, native = await d.capture_region(*sbox)
+            if strip is None or not native:
+                continue
+            found = self.titles.find(strip, sbox[:2], box, screen)
+            if not found or not (found[0] == entry
+                                 or window_allowed(found[1], [target], loose=False)):
+                continue
+            raw = bar_part(strip, sbox[:2], box, d.scr_h, stretch=False, scr_w=d.scr_w)
+            contrast = bar_contrast(raw) if raw else None
+            if contrast is None or contrast < ACTIVE_CONTRAST:
+                return None
+            log(f"wait: thanh tiêu đề đã học của '{target[:40]}' vẫn ở chỗ cũ và đang hoạt động "
+                f"(tương phản {contrast}) -> không gọi model")
+            return Window(title=found[1], box=box, entry=found[0], source="template",
+                          active=True, bar_point=point, contrast=contrast)
+        return None
+
     async def _contrast_of(self, win: Window) -> int | None:
         """The title-text contrast of a window's bar (titlebar.bar_contrast)."""
         d = self.d
@@ -741,14 +1056,16 @@ class Actions:
         raw = bar_part(strip, box[:2], win.box, d.scr_h, stretch=False, scr_w=d.scr_w)
         return bar_contrast(raw) if raw else None
 
-    async def _line_active(self, point: tuple) -> bool:
-        """The line of title text at `point` is drawn as the active window's."""
+    async def _line_active(self, point: tuple, beat: int | None = None) -> bool:
+        """The line of title text at `point` is drawn as the active window's: over
+        ACTIVE_CONTRAST, or CONTRAST_LEAD stronger than `beat` (the other window's)."""
         d = self.d
         half = max(REGION_ROW_MIN, round(ROW_HALF * (d.scr_h or 1080)))
         image, native = await d.capture_region(*self._box(point[0], point[1], 200, half, 500, half))
         if image is None or not native:
             return False
-        return (bar_contrast(image) or 0) >= ACTIVE_CONTRAST
+        contrast = bar_contrast(image) or 0
+        return contrast >= ACTIVE_CONTRAST or (beat is not None and contrast >= beat + CONTRAST_LEAD)
 
     def _raised(self, target: str) -> Window:
         """The window brought up when the model cannot name it (side by side, it keeps
@@ -787,6 +1104,9 @@ class Actions:
         log("đưa cửa sổ target.window lên trước (bấm thanh tiêu đề của nó)")
         reason, tried = "", []
         for way in ("seen", "pointed"):
+            if self._deadline and self._deadline - time.monotonic() < BRING_WAY_S[way]:
+                log(f"không đủ thời gian cho cách '{way}' -> trả wrong_window ngay")
+                break
             if way == "seen":
                 point = await self._seen_bar(target, current)
             else:
@@ -795,15 +1115,35 @@ class Actions:
                                     for p in tried):
                 continue
             tried.append(point)
+            # What a timeout from here on would say: the click below went out, the
+            # operation's own input did not (run 9: `acted: true` read as "F10 sent").
+            self._note = (f"only the title bar of '{target[:40]}' was clicked (to bring it up); "
+                          "the operation's own input was not sent")
             if await self._click_raises(target, point):
+                self._note = ""
                 return
             if way == "seen":
                 self.titles.forget_place(target)
             reason = (f"clicked the title bar of '{target}', but the window in front is "
-                      f"'{(self._out.window if self._out else None) or '?'}'")
+                      f"'{(self._out.window if self._out else None) or '?'}'"
+                      + self._contrasts())
+        if tried:
+            reason = (reason or f"the window '{target}' is not in front") + (
+                "; only its title bar was clicked, the operation's own input was not sent")
         raise ActionStop("wrong_window", "target_window",
                          reason or f"the window '{target}' is not in front and its title bar "
                          "was not found")
+
+    def _contrasts(self) -> str:
+        """' (title contrast A; greyed B)' of the last look, for a reason."""
+        seen = self._seen.window if self._seen else None
+        greyed = self._greyed
+        parts = []
+        if seen is not None and seen.contrast is not None:
+            parts.append(f"title contrast {seen.contrast}")
+        if greyed is not None and greyed is not seen and greyed.contrast is not None:
+            parts.append(f"other window {greyed.contrast}")
+        return f" ({'; '.join(parts)})" if parts else ""
 
     async def _seen_bar(self, target: str, current: Window | None) -> tuple | None:
         for w in (current, self._greyed):
@@ -827,13 +1167,22 @@ class Actions:
             return None, (f"the window '{target}' is not in front; the title bar found lies "
                           "inside the window in front")
         half = max(REGION_ROW_MIN, round(ROW_HALF * (d.scr_h or 1080)))
-        text = await d.read_region(self._box(point[0], point[1], 200, half, 500, half),
-                                   LABEL_PROMPT, "titlebar")
+        # A title sits at the LEFT of its bar: the point can land in the empty middle
+        # (run 9: (1052,65), the title at x 450-550, outside the old 200 px to the left).
+        text = await d.read_region(self._box(point[0], point[1], BAR_READ_LEFT, half,
+                                             BAR_READ_RIGHT, half),
+                                   TITLE_READ_PROMPT, "titlebar")
         lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
         if not any(window_allowed(line, [target]) or entry_coverage(target, line) >= CHOICE_MIN
                    for line in lines):
-            return None, (f"the window '{target}' is not in front; the bar found reads "
-                          f"'{' / '.join(lines)[:60] or '?'}'")
+            known = [e for e in self._allowed + [target] if isinstance(e, str)]
+            if any(entry_coverage(e, line) >= READ_QUOTE_MIN for e in known for line in lines):
+                return None, (f"the window '{target}' is not in front; the bar found reads "
+                              f"'{' / '.join(lines)[:60]}'")
+            # nothing in common with any window name: not a reading worth quoting
+            # (run 9: 'Chức năng', a word that is nowhere on the screen)
+            return None, (f"the window '{target}' is not in front; the title bar found "
+                          "could not be read")
         return point, ""
 
     async def _click_raises(self, target: str, point: tuple) -> bool:
@@ -847,7 +1196,7 @@ class Actions:
         frame = await self._settle()
         win = await self._window(frame)
         if (not self._is_target(win, target) and win is not None and win.active is False
-                and await self._line_active(point)):
+                and await self._line_active(point, win.contrast)):
             # Side by side the model keeps naming the other window, greyed now: the
             # title clicked is drawn active - that is the window in front. (Only with
             # the other greyed: the application's outer bar is always drawn active.)
@@ -933,7 +1282,7 @@ class Actions:
                 seen.frame, seen.at, seen.stale = frame, now, False
         if tool in POINT_TOOLS:
             x, y = args.get("x", -1), args.get("y", -1)
-            inside = seen.window.contains(x, y, self._margin())
+            inside = await self._inside(seen.window, x, y)
             if self._switch_to and not self._switch_clicked and tool == "click":
                 if inside:
                     raise ActionStop("not_found", "outside_window",
@@ -943,7 +1292,8 @@ class Actions:
                 self._switch_clicked = True          # on before the click goes out
             elif not inside:
                 raise ActionStop("not_found", "outside_window",
-                                 f"point ({x},{y}) is outside the window '{seen.window.title[:60]}'"
+                                 f"point ({x},{y}) is outside the window '{seen.window.title[:60]}' "
+                                 f"(box {list(seen.window.box)})"
                                  if seen.window.box else "the window's box is unknown")
         if tool == "click":
             seen.stale = True
@@ -951,6 +1301,55 @@ class Actions:
 
     def _margin(self) -> float:
         return WINDOW_MARGIN * max(self.d.scr_w, self.d.scr_h)
+
+    async def _inside(self, win: Window, x: int, y: int) -> bool:
+        """The point lies in the window: its box (+ margin), or - above that box -
+        on its own title bar, the box the model drew having left the bar out (the ×
+        of 出荷票 プレビュー refused twice as outside_window, report 2026-12-06 3.A).
+        Then the window's real frame is found on a native capture (formscan.
+        find_window, its top searched just above the point) and replaces the box."""
+        if win.contains(x, y, self._margin()):
+            return True
+        d = self.d
+        if not win.box or not d.scr_w:
+            return False
+        x0, y0, x1, y1 = (int(v) for v in win.box)
+        m = self._margin()
+        if not (x0 - m <= x <= x1 + m and y0 - TITLE_REACH * d.scr_h <= y < y0):
+            return False
+        # as wide as scan_form's second try: the model's box can be 50+ px in
+        pad = max(SCAN_MARGIN_WIDE, round(SCAN_WIDE_SHARE * max(x1 - x0, y1 - y0)))
+        rx0, ry0 = max(0, x0 - pad), max(0, y - SCAN_MARGIN_MODEL)
+        rx1, ry1 = min(d.scr_w, x1 + pad), min(d.scr_h, y1 + pad)
+        data = await d.capture_native(rx0, ry0, rx1 - rx0, ry1 - ry0)
+        if data is None:
+            return False
+        try:
+            gray = formscan.gray_of(data)
+        except Exception:  # noqa: BLE001
+            return False
+        found = formscan.find_window(gray, (x0 - rx0, y0 - ry0, x1 - rx0, y1 - ry0),
+                                     title_y=y - ry0, holds=(x - rx0, y - ry0))
+        if not found:
+            log(f"điểm ({x},{y}) trên khung model {list(win.box)}: không thấy mép cửa sổ ở đó")
+            return False
+        fx0, fy0, fx1, fy1 = found["frame"]
+        cy0 = fy0 + round(TITLE_H * d.scr_h)     # the title bar: the frame's top rows
+        if not (fx0 <= x - rx0 < fx1 and fy0 <= y - ry0 < cy0):
+            log(f"điểm ({x},{y}) không nằm trên thanh tiêu đề của khung "
+                f"{[rx0 + fx0, ry0 + fy0, rx0 + fx1, ry0 + fy1]}")
+            return False
+        # That bar must be drawn ACTIVE: the title bar of a window behind, just above
+        # the one in front, is greyed.
+        band = gray[fy0 + 1:cy0, fx0 + 2:min(fx1 - 2, fx0 + 2 + TITLE_PART)]
+        contrast = bar_contrast(formscan.encode_png(band)) if band.size else None
+        if contrast is None or contrast < ACTIVE_CONTRAST:
+            log(f"điểm ({x},{y}) trên một thanh tiêu đề KHÔNG hoạt động (tương phản {contrast})")
+            return False
+        win.box = (rx0 + fx0, ry0 + fy0, rx0 + fx1, ry0 + fy1)
+        log(f"điểm ({x},{y}) nằm trên thanh tiêu đề của cửa sổ (khung model thiếu phần trên) "
+            f"-> khung theo mép thật {list(win.box)}")
+        return True
 
     # --- locating and reading -------------------------------------------------------
 
@@ -1127,7 +1526,7 @@ class Actions:
             raise ActionStop("not_found", "not_found", f"'{op.description}' not found")
         seen = self._seen
         if seen is not None and seen.window.box:
-            inside = seen.window.contains(*point, self._margin())
+            inside = await self._inside(seen.window, *point)
             if self._switch_to and inside:
                 # target.window is not in front: its element cannot lie inside the
                 # window that is (it would be hidden under it).
@@ -1138,7 +1537,7 @@ class Actions:
             if not self._switch_to and not inside:
                 raise ActionStop("not_found", "outside_window",
                                  f"the spot found ({point[0]},{point[1]}) is outside the window "
-                                 f"'{seen.window.title[:60]}'")
+                                 f"'{seen.window.title[:60]}' (box {list(seen.window.box)})")
         verified = False
         if label:
             ok, seen_text = await self._label_at(op, *point)
@@ -1164,10 +1563,13 @@ class Actions:
 
     # --- scan_form maps (2026-12-05) -------------------------------------------------
 
-    def _locate_map(self, frame: bytes | None, strict: bool = False) -> tuple | None:
+    def _locate_map(self, frame: bytes | None, strict: bool = False,
+                    fmap: FormMap | None = None) -> tuple | None:
         """Screen (x, y) of the map's client area on a screenshot: its scanned picture
         found there (template match at the screenshot's scale, ±1.5 px), or None."""
-        d, fmap = self.d, self._fmap
+        d = self.d
+        own = fmap is None or fmap is self._fmap
+        fmap = fmap or self._fmap
         if fmap is None or not frame or not (d.img_w and d.scr_w):
             return None
         k = d.img_w / d.scr_w
@@ -1175,21 +1577,38 @@ class Actions:
             gray = formscan.gray_of(frame)
         except formscan.ScanError:
             return None
-        near = self._comp_origin or fmap.origin
+        near = (self._comp_origin if own else None) or fmap.origin
         found = formscan.locate(gray, fmap.thumb(k), (near[0] * k, near[1] * k))
         if found is None or (strict and found[2] < STRICT_LOCATE):
             return None
         return round(found[0] / k), round(found[1] / k)
 
-    async def _window_by_map(self, frame: bytes) -> Window | None:
+    def _window_map(self, op: Operation) -> FormMap | None:
+        """For an operation without target.component on target.window (`key` F10 in
+        受発注同時入力, run 9 of 2026-12-07): the session's latest map, when it is a map
+        of that window - its window is then known by its picture as for a component
+        (_window_by_map), not by the model's whole-screen reading."""
+        if self._fmap is not None or not op.window or not op.session_id or (
+                op.skill not in BRING_FORWARD and op.skill != "open_window"):
+            return None
+        fmap = self.maps.latest(op.session_id)
+        if fmap is None or fmap.bar is None:
+            return None
+        if fmap.entry == op.window or window_allowed(fmap.title, [op.window], loose=False):
+            return fmap
+        return None
+
+    async def _window_by_map(self, frame: bytes, fmap: FormMap | None = None) -> Window | None:
         """The window in front known from a scan_form map, without the model: the
         scanned picture is on the screenshot (strictly), the title bar above it is
         the one scanned (edges, native) and drawn ACTIVE (title text contrast). Else
         None - the model looks (something may cover it, a dialog may be up)."""
-        d, fmap = self.d, self._fmap
+        d = self.d
+        own = fmap is None or fmap is self._fmap
+        fmap = fmap or self._fmap
         if fmap.bar is None or fmap.entry not in self._allowed:
             return None
-        origin = self._locate_map(frame, strict=True)
+        origin = self._locate_map(frame, strict=True, fmap=fmap)
         if origin is None:
             return None
         bh, bw = fmap.bar.shape
@@ -1215,8 +1634,10 @@ class Actions:
         win = Window(fmap.title, box=fmap.moved_to(origin), entry=fmap.entry,
                      source="template", active=True,
                      bar_point=(bx + bw // 3, by + bh // 2))
-        self._comp_origin = self._comp_origin or origin
-        log("cửa sổ ở trước: nhận ra bằng ảnh đã quét (scan_form) + thanh tiêu đề, không gọi model")
+        if own:
+            self._comp_origin = self._comp_origin or origin
+        log("cửa sổ ở trước: nhận ra bằng ảnh đã quét (scan_form) + thanh tiêu đề, không gọi model"
+            + ("" if own else f" (bản đồ {fmap.map_id} của thao tác trước)"))
         return win
 
     async def _target_point(self, op: Operation, out: Outcome, typing: bool = False) -> tuple:
@@ -1262,11 +1683,12 @@ class Actions:
         self._comp_origin = (origin[0] + dx, origin[1] + dy)
         self._comp_before = frame
         self._comp_patch = (new, rx + dx + s, ry + dy + s)   # picture, its screen x / y
-        sx = self._comp_origin[0] + x + w // 2
-        sy = self._comp_origin[1] + y + h // 2
+        px, py = self._press_offset(op, comp)
+        sx = self._comp_origin[0] + x + px
+        sy = self._comp_origin[1] + y + py
         seen = self._seen
         if seen is not None and seen.window.box:
-            inside = seen.window.contains(sx, sy, self._margin())
+            inside = await self._inside(seen.window, sx, sy)
             if self._switch_to and inside:
                 raise ActionStop("not_found", "outside_window",
                                  f"box {comp.id} ({sx},{sy}) lies in the window in front "
@@ -1275,10 +1697,47 @@ class Actions:
             if not self._switch_to and not inside:
                 raise ActionStop("not_found", "outside_window",
                                  f"box {comp.id} ({sx},{sy}) is outside the window "
-                                 f"'{seen.window.title[:60]}'")
-        log(f"khung {comp.id} ({comp.shape}) còn như lúc quét (khớp {score:.2f}) -> giữa khung")
+                                 f"'{seen.window.title[:60]}' (box {list(seen.window.box)})")
+        where = "giữa khung" if (px, py) == (w // 2, h // 2) else f"điểm ({px}, {py}) trong khung"
+        log(f"khung {comp.id} ({comp.shape}) còn như lúc quét (khớp {score:.2f}) -> {where}")
         out.point = {"x": sx, "y": sy}
         return sx, sy, True
+
+    @staticmethod
+    def _learns(op: Operation) -> bool:
+        """The operations whose press is learnt from: those that click a box to type
+        into it (their Ctrl+A tells a miss)."""
+        return op.skill == "type" or (op.skill == "select"
+                                      and op.options.get("select_by") == "type_text")
+
+    def _press_offset(self, op: Operation, comp) -> tuple:
+        """(dx, dy) in the box to press: its middle, or what the operations before
+        on the same place taught (executor/lessons.py)."""
+        x, y, w, h = comp.box
+        if not self._learns(op):
+            return w // 2, h // 2
+        fmap = self._fmap
+        key = learn.place_key(fmap.entry, comp, fmap.grids)
+        row = (comp.grid or {}).get("r")
+        vhash = learn.value_hash(op.value)
+        fx, fy, why = self.lessons.choose(key, comp.box, row, vhash, op.options.get("prev_ok"))
+        if why:
+            log(f"học từ lệnh trước: {why} -> bấm ({fx:.2f}, {fy:.2f}) của khung {comp.id}")
+        self._lesson = (key, tuple(comp.box), fx, fy, row, vhash)
+        return learn.offset(comp.box, fx, fy)
+
+    def _learn(self, out: Outcome) -> None:
+        """What the operation's press taught: it went through, or Ctrl+A spread (the
+        press missed). Any other end (the box moved, a timeout...) teaches nothing."""
+        if self._lesson is None:
+            return
+        key, box, fx, fy, row, vhash = self._lesson
+        self._lesson = None
+        code = (out.error or {}).get("code")
+        note = self.lessons.outcome(key, box, fx, fy, row, vhash, ok=out.status == "ok",
+                                    missed=code == "select_all_spread")
+        if note:
+            log(f"học: {note}")
 
     def _tick_from_patch(self) -> bool | None:
         """A check box / radio of the map is set: dark pixels inside it."""
@@ -1312,14 +1771,67 @@ class Actions:
                 out.also_missing.append(ident)
             elif c is not comp and c not in also:
                 also.append(c)
+        await self._pointer_off(origin, [comp] + also)
         pictures = await self._box_pictures(origin, [comp] + also)
         if comp.id not in pictures:
             pictures.update(await self._box_pictures(origin, [comp]))   # once more
+        if acted and op.skill in ("type", "select") and comp.id in pictures:
+            await asyncio.sleep(CARET_WAIT)
+            again = await self._box_pictures(origin, [comp])
+            if comp.id in again:
+                pictures[comp.id] = caret_free(pictures[comp.id], again[comp.id])
         out.field_png = pictures.get(comp.id)
         out.also_pngs = {str(c.id): pictures[c.id] for c in also if c.id in pictures}
         out.read_back = None
         if acted:
             out.form_changed, out.changed_box = self._changes(origin, [comp] + also)
+
+    def _park_point(self, origin: tuple, boxes: list) -> tuple | None:
+        """A screen point near `boxes` (client-area boxes of the map at `origin`) on
+        the map's blank background - inside the client area, PARK_CLEAR px from every
+        box and table - or None when there is none close by."""
+        fmap, d = self._fmap, self.d
+        cw, ch = fmap.size
+        taken = [c.box for c in fmap.components] + [g["box"] for g in fmap.grids
+                                                     if isinstance(g, dict) and g.get("box")]
+        x0 = min(b.box[0] for b in boxes)
+        y0 = min(b.box[1] for b in boxes)
+        x1 = max(b.box[0] + b.box[2] for b in boxes)
+        y1 = max(b.box[1] + b.box[3] for b in boxes)
+        cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+        m = PARK_CLEAR
+        for step in PARK_STEPS:
+            for px, py in ((cx, y1 + step), (x1 + step, cy), (cx, y0 - step), (x0 - step, cy)):
+                if not (m <= px < cw - m and m <= py < ch - m):
+                    continue
+                if any(bx - m <= px < bx + bw + m and by - m <= py < by + bh + m
+                       for bx, by, bw, bh in taken):
+                    continue
+                sx, sy = origin[0] + px, origin[1] + py
+                if 0 <= sx < d.scr_w and 0 <= sy < d.scr_h:
+                    return sx, sy
+        return None
+
+    async def _pointer_off(self, origin: tuple, boxes: list) -> bool:
+        """The mouse, where this machine last sent it, moved off `boxes` before their
+        pictures are taken (field_shot, AgentOffice reads them): no click. False when
+        it is not on them, or no blank point is near."""
+        d = self.d
+        if d.pointer is None:
+            return False
+        px, py = d.pointer
+        on = any(origin[0] + b.box[0] - SHOT_PAD <= px <= origin[0] + b.box[0] + b.box[2] + SHOT_PAD
+                 and origin[1] + b.box[1] - SHOT_PAD <= py <= origin[1] + b.box[1] + b.box[3] + SHOT_PAD
+                 for b in boxes)
+        if not on:
+            return False
+        point = self._park_point(origin, boxes)
+        if point is None:
+            log("chuột đang trên khung, không có chỗ trống gần đó -> để nguyên")
+            return False
+        await d.park(*point)
+        log(f"dời chuột khỏi khung sang chỗ trống {point} (không bấm)")
+        return True
 
     def _part_sides(self, comp) -> tuple:
         """(left, right) px added beside a box in its picture: SHOT_PAD for a box with
@@ -1480,6 +1992,7 @@ class Actions:
             scan = formscan.detect(client, prior)
             for note in scan.notes:
                 log(f"scan_form: {note}")
+            await self._confirm_toggles(client, scan.components)
         except formscan.ScanError as e:
             raise ActionStop("failed", "scan_failed", str(e)) from None
         origin = (rx0 + cx0, ry0 + cy0)
@@ -1490,6 +2003,7 @@ class Actions:
             formscan.keep_ids(prev.components, scan.components)
             map_id, fingerprint = prev.map_id, prev.fingerprint
             log("scan_form: cùng form với bản đồ trước -> giữ map_id, số khung")
+        roles = self._roles(fingerprint, client, scan.components)
         entry = win.match(self._allowed)[0]
         fmap = FormMap(map_id, op.session_id, entry, win.title, fingerprint, scan.components,
                        scan.grids, client, origin, frame_box, source,
@@ -1497,12 +2011,91 @@ class Actions:
                        bar_at=(fx0 + 2 - cx0, fy0 + 1 - cy0))
         self.maps.put(fmap)
         out.form = fmap.wire()
+        out.form["scanner"] = formscan.SCANNER_VERSION
+        if roles is not None:
+            out.form["roles"] = roles
         out.form_png = formscan.encode_png(client)
         out.confidence = 0.9 if source == "pixels" else 0.6
         d.save_debug("scan_form", formscan.debug_image(client, scan))
         log(f"scan_form: {len(scan.components)} khung, {len(scan.grids)} bảng, vùng khách "
             f"{client.shape[1]}x{client.shape[0]} ({source}), "
             f"{round((time.monotonic() - started) * 1000)} ms")
+
+    def _roles(self, fingerprint: str, client, comps: list) -> dict | None:
+        """Each box's `role` as far as the vision model has said it for this screen
+        (executor/roles.py); the boxes not asked about yet are asked about in the
+        background - scan_form never waits. `form.roles`: {"done", "total",
+        "pending"} (pending: the background work is on)."""
+        if not ROLE_KIND:
+            return None
+        store = roles_mod.store()
+        done, missing = store.apply(fingerprint, comps)
+        total = sum(1 for c in comps if c.shape not in roles_mod.SKIP_SHAPES)
+        if missing:
+            try:
+                started = store.schedule(fingerprint, client, missing)
+            except Exception as e:  # noqa: BLE001 - never fails the scan
+                log(f"scan_form: không chạy được phần hỏi vai trò khung: {e}")
+                started = False
+            if started:
+                log(f"scan_form: vai trò khung: {done}/{total} đã biết, hỏi model {len(missing)} "
+                    "khung ở nền (không chờ)")
+        doubt = sum(1 for c in comps if c.role and not c.role["agrees"])
+        if done and (doubt or not missing):
+            log(f"scan_form: vai trò khung: {done}/{total} đã biết, {doubt} khác bộ quét")
+        return {"done": done, "total": total, "pending": store.busy(fingerprint),
+                "skill": f"region_kind v{store.skill.get('version', 0)}"}
+
+    async def _confirm_toggles(self, client, comps: list) -> None:
+        """The check boxes / option buttons whose state the pixels left unsure
+        (formscan: Component.doubt) - each cut out with the text right of it,
+        enlarged, numbered, all in ONE picture - and the model asked a closed
+        question about them: ticked? greyed? Its answer replaces the pixels' guess;
+        no answer leaves the guess with look "unsure". Sure boxes are never asked
+        (0.6.1: the model is slow and shared; pixels decide what they can)."""
+        doubts = [c for c in comps if c.doubt][:TOGGLE_MAX]
+        if not doubts:
+            return
+        import cv2
+        tiles = []
+        hh, ww = client.shape[:2]
+        for n, c in enumerate(doubts, 1):
+            x, y, w, h = c.box
+            part = client[max(0, y - 4):min(hh, y + h + 4), max(0, x - 4):min(ww, x + w + 60)]
+            part = cv2.resize(part, None, fx=TOGGLE_ZOOM, fy=TOGGLE_ZOOM,
+                              interpolation=cv2.INTER_CUBIC)
+            tile = np.full((part.shape[0] + 34, max(part.shape[1], 120), 3), 255, np.uint8)
+            cv2.putText(tile, str(n), (4, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 220), 2)
+            tile[34:34 + part.shape[0], :part.shape[1]] = part
+            tiles.append(tile)
+        width = max(t.shape[1] for t in tiles)
+        sheet = np.full((sum(t.shape[0] + 12 for t in tiles), width, 3), 255, np.uint8)
+        yy = 0
+        for t in tiles:
+            sheet[yy:yy + t.shape[0], :t.shape[1]] = t
+            yy += t.shape[0] + 12
+        answer = parse_toggles(await self.d.ask([formscan.encode_png(sheet)], TOGGLE_PROMPT),
+                               len(doubts))
+        asked = []
+        for n, c in enumerate(doubts, 1):
+            tick, locked = answer.get(n, (None, None))
+            if "state" in c.doubt:
+                if tick is None:
+                    c.look.append("unsure")
+                else:
+                    c.look = [v for v in c.look if v not in ("checked", "unchecked")]
+                    c.look.insert(0, "checked" if tick else "unchecked")
+            if "disabled" in c.doubt:
+                if locked is None:
+                    if "unsure" not in c.look:
+                        c.look.append("unsure")
+                elif locked and "disabled" not in c.look:
+                    c.look.append("disabled")
+                elif not locked:
+                    c.look = [v for v in c.look if v != "disabled"]
+            asked.append(f"{c.shape} {list(c.box)}: {'/'.join(c.doubt)}")
+            c.doubt = []
+        log(f"scan_form: hỏi model {len(asked)} ô tick không chắc theo điểm ảnh: {'; '.join(asked)}")
 
     # --- the skills: each returns whether it touched the software -----------------
 
@@ -1674,23 +2267,35 @@ class Actions:
 
     async def _skill_type(self, op: Operation, out: Outcome) -> bool:
         d, value = self.d, op.value
-        sx, sy, verified = await self._target_point(op, out, typing=True)
-        self._field_frame = d.raw_frame        # the field without the focus: no caret
-        await d.click(sx, sy)
-        await self._clear(op, sx, sy, emptying=value == "")
-        if value != "":
-            await d.type_text(value)
-        after = op.options.get("after_typing", "none")
-        if after in ("tab", "enter"):
-            await d.key(after)
-        await self._settle()
-        if self._comp is not None:
-            await self._component_shots(op, out, acted=True)
-            out.confidence = 0.9
+        steps = Steps()          # how long each step took (report 2026-12-06: 24 s a type)
+        try:
+            sx, sy, verified = await self._target_point(op, out, typing=True)
+            steps.mark("tìm ô")
+            self._field_frame = d.raw_frame        # the field without the focus: no caret
+            await d.click(sx, sy)
+            steps.mark("bấm")
+            await self._clear(op, sx, sy, emptying=value == "")
+            steps.mark("xoá")
+            if value != "":
+                await d.type_text(value)
+                steps.mark("dán")
+            after = op.options.get("after_typing", "none")
+            if after in ("tab", "enter"):
+                await d.key(after)
+                steps.mark("phím")
+            await self._settle()
+            steps.mark("chờ màn hình")
+            if self._comp is not None:
+                await self._component_shots(op, out, acted=True)
+                steps.mark("chụp ô")
+                out.confidence = 0.9
+                return True
+            out.read_back = await self._read_field(op, sx, sy, expect=value or None)
+            steps.mark("đọc lại")
+            out.confidence = _confidence(verified, out.read_back)
             return True
-        out.read_back = await self._read_field(op, sx, sy, expect=value or None)
-        out.confidence = _confidence(verified, out.read_back)
-        return True
+        finally:
+            log(f"type: thời gian từng bước: {steps}")
 
     async def _skill_select(self, op: Operation, out: Outcome) -> bool:
         d, value = self.d, op.value
@@ -1786,6 +2391,33 @@ class Actions:
         out.confidence = _confidence(verified, out.read_back)
         return False
 
+    def _already_in_front(self, op: Operation) -> bool:
+        """The look every operation takes before its skill already found target.window
+        in front (and drawn active): a `wait` is over at once, no second look."""
+        seen = self._seen
+        if not op.window or seen is None or seen.frame is not self.d.raw_frame:
+            return False
+        return self._is_target(seen.window, op.window)
+
+    async def _skill_move_pointer(self, op: Operation, out: Outcome) -> bool:
+        """The mouse moved off target.component to a blank point of its map close by -
+        no click, no scroll, no window raised (0.6.5, asked by AgentOffice: a pointer
+        over the box covers its text when the box is read again). acted stays false."""
+        d, fmap, comp = self.d, self._fmap, self._comp
+        origin = self._locate_map(d.raw_frame)
+        if origin is None:
+            raise ActionStop("not_found", "map_stale",
+                             f"the window of map '{fmap.map_id}' is not on the screen as scanned "
+                             "(moved away, covered or changed)")
+        point = self._park_point(origin, [comp])
+        if point is None:
+            raise ActionStop("failed", "no_blank_point",
+                             f"no blank point of map '{fmap.map_id}' near box {comp.id}")
+        await d.move(*point)
+        out.point = {"x": point[0], "y": point[1]}
+        out.confidence = 0.9
+        return False
+
     async def _skill_wait(self, op: Operation, out: Outcome) -> bool:
         """Look again about every second until it shows up; the operation's own
         timeout (timeout_s) ends the wait with `timeout`, saying what was seen last.
@@ -1794,15 +2426,29 @@ class Actions:
         then - a model reading the description's kanji off the whole screen kept
         answering NO in front of the right window (2026-12-04). Without: the model
         looks for the description on the screen."""
+        if self._already_in_front(op):
+            out.confidence = 0.9
+            return False
         frame = self.d.raw_frame
+        # The session's names AND target.window, as open_window asks (0.6.5): a list of
+        # one name made the model answer that name for a strip showing other text
+        # (run 10: the look before the wait read 「更新」 with the session's names, the
+        # wait's own look - target.window alone - read '名品名', three times).
+        names = list(self._allowed)
+        if op.window and op.window not in names:
+            names.append(op.window)
         while True:
             if op.window:
-                win = await self._window(frame, [op.window])
-                entry, name = self._report(win, [op.window])
-                if entry:
+                win = await self._target_bar_active(op.window)
+                if win is None:
+                    win = await self._window(frame, names)
+                entry, name = self._report(win, names)
+                if entry and self._is_target(win, op.window):
                     out.confidence = 0.8 if win.source == "vision" else 0.9
                     return False
-                self._note = (f"the window in front is '{(name or '?')[:60]}', not "
+                where = (f" (its title read at the top of box {list(win.box)})"
+                         if win is not None and win.box else "")
+                self._note = (f"the window in front is '{(name or '?')[:60]}'{where}, not "
                               f"target.window '{op.window[:60]}'")
             else:
                 reply = (await self.d.ask([frame], wait_prompt(op.description, op.label))

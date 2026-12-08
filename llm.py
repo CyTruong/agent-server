@@ -17,10 +17,28 @@ def client(host: str | None = None) -> ollama.AsyncClient:
     return _clients[host]
 
 
+_busy = 0          # chat() calls in flight (the operations' own)
+IDLE_POLL = 0.3   # s between two looks while waiting for them to end
+
+
 async def chat(*, timeout: float = LLM_TIMEOUT, host: str | None = None, **kwargs):
     """ollama chat on `host` (default OLLAMA_HOST) bounded by `timeout`; raises
     asyncio.TimeoutError when exceeded."""
-    return await asyncio.wait_for(client(host).chat(**kwargs), timeout=timeout)
+    global _busy
+    _busy += 1
+    try:
+        return await asyncio.wait_for(client(host).chat(**kwargs), timeout=timeout)
+    finally:
+        _busy -= 1
+
+
+async def chat_idle(**kwargs):
+    """chat() for background work (executor/roles.py): it waits until no other call
+    is in flight, so an operation waits at most one background call (~1.5 s) - the
+    GPU is shared with AgentOffice."""
+    while _busy:
+        await asyncio.sleep(IDLE_POLL)
+    return await chat(**kwargs)
 
 
 async def check(host: str, model: str, timeout: float = 5.0) -> str | None:
