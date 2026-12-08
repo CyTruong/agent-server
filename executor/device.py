@@ -8,6 +8,7 @@ action being carried out) may refuse it: the window in front is looked at again.
 import asyncio
 
 from agent_log import log
+from executor import timing
 from config import DEVICE_TIMEOUT, INPUT_TOOLS
 from grounding import GroundingMixin
 from relay_client import RelayClient
@@ -68,8 +69,9 @@ class Device(ScreenMixin, InputMixin, GroundingMixin):
         if tool in INPUT_TOOLS:
             self.touched = True
         try:
-            res = await self.relay.call_device(tool, args, self.task_id,
-                                               timeout=max(DEVICE_TIMEOUT, timeout or 0))
+            with timing.timed("lệnh thiết bị", tool):
+                res = await self.relay.call_device(tool, args, self.task_id,
+                                                   timeout=max(DEVICE_TIMEOUT, timeout or 0))
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:

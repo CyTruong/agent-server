@@ -10,6 +10,7 @@ import math
 from io import BytesIO
 
 from agent_log import log
+from executor import timing
 from config import DEVICE_TIMEOUT, MAX_RETRIES
 from imaging import crop_image, image_size
 from relay_client import new_request_id
@@ -38,6 +39,10 @@ class ScreenMixin:
     async def screenshot(self) -> bytes:
         """A fresh full screenshot (JPEG). Has no side effect, so it is retried.
         Raises DeviceError."""
+        with timing.timed("chụp màn hình"):
+            return await self._screenshot()
+
+    async def _screenshot(self) -> bytes:
         last = "không chụp được màn hình"
         for attempt in range(MAX_RETRIES + 1):
             request_id = new_request_id()
@@ -75,6 +80,10 @@ class ScreenMixin:
         """One screen rectangle. Returns (image, native): native is False when an
         older PC agent sent the full (scaled) screen and it was cropped here.
         (None, False) on failure. Does not replace raw_frame."""
+        with timing.timed("chụp vùng", f"{w}x{h}"):
+            return await self._capture_region(x, y, w, h)
+
+    async def _capture_region(self, x: int, y: int, w: int, h: int) -> tuple:
         request_id = new_request_id()
         try:
             waiter = self.relay.arm_frame(request_id)

@@ -139,6 +139,8 @@ class RoleStore:
     async def classify(self, fingerprint: str, picture, boxes: list) -> int:
         """Each box asked about in turn (the answers kept as they come); the number
         answered."""
+        from . import timing
+        timing.detach()          # background: not the operation's time
         if self._lock is None:
             self._lock = asyncio.Lock()
         started, answered, fails = time.monotonic(), 0, 0

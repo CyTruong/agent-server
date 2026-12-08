@@ -3,11 +3,13 @@ never hang a task. Ollama (default): reading goes to OLLAMA_HOST; pointing may g
 another machine (GROUND_HOST), so there is one client per host. LLM_PROVIDER=modal:
 every call goes to the Modal endpoint (llm_modal.py), whatever the host."""
 import asyncio
+import time
 
 import ollama
 
 import config
 from config import LLM_TIMEOUT, OLLAMA_HOST
+from executor import timing
 
 _clients: dict[str, ollama.AsyncClient] = {}
 
@@ -28,15 +30,45 @@ async def chat(*, timeout: float = LLM_TIMEOUT, host: str | None = None, **kwarg
     asyncio.TimeoutError when exceeded."""
     global _busy
     _busy += 1
+    started = time.monotonic()
+    resp, outcome = None, ""
     try:
         if config.LLM_PROVIDER == "modal":
             import llm_modal
             # a cold container loads the model first: never less than MODAL_TIMEOUT
-            return await asyncio.wait_for(llm_modal.chat(**kwargs),
+            resp = await asyncio.wait_for(llm_modal.chat(**kwargs),
                                           timeout=max(timeout, config.MODAL_TIMEOUT))
-        return await asyncio.wait_for(client(host).chat(**kwargs), timeout=timeout)
+        else:
+            resp = await asyncio.wait_for(client(host).chat(**kwargs), timeout=timeout)
+        return resp
+    except asyncio.TimeoutError:
+        outcome = "timeout"
+        raise
+    except asyncio.CancelledError:
+        outcome = "bị dừng"
+        raise
+    except Exception as e:  # noqa: BLE001 - recorded, then raised as before
+        outcome = f"lỗi {type(e).__name__}"
+        raise
     finally:
         _busy -= 1
+        timing.record("model", time.monotonic() - started, _call_detail(kwargs, resp, outcome))
+
+
+def _call_detail(kwargs: dict, resp, outcome: str) -> str:
+    """Sizes and times of one call for the time log - never the prompt or the answer."""
+    images = sum(len(m.get("images") or []) for m in kwargs.get("messages") or []
+                 if isinstance(m, dict))
+    bits = [f"{images} ảnh"] if images else []
+    if config.LLM_PROVIDER == "modal":
+        bits.append("Modal")
+    if outcome:
+        bits.append(outcome)
+    elif resp is not None:
+        spent = timing.ollama_detail(resp)
+        if spent:
+            bits.append(spent)
+    return ", ".join(bits)
 
 
 async def chat_idle(**kwargs):

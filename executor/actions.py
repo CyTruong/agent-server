@@ -59,6 +59,7 @@ from screen import DeviceError
 from typing_input import split_for_type
 
 from . import roles as roles_mod
+from . import timing
 from .formmap import FormMap, MapStore, new_map_id
 from . import lessons as learn
 from .protocol import (
@@ -504,6 +505,7 @@ def _confidence(verified: bool, text) -> float:
     return 0.9 if verified else 0.6
 
 
+@timing.steps_of
 class Actions:
     def __init__(self, device):
         self.d = device

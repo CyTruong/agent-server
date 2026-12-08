@@ -19,6 +19,7 @@ import agent_log
 from agent_log import log
 from config import EXECUTOR_GROUP, EXECUTOR_VERSION
 
+from . import timing
 from .actions import Actions, Outcome
 from .protocol import (
     ENCODINGS,
@@ -63,6 +64,7 @@ class Session:
         self._task: asyncio.Task | None = None
         self.last: dict | None = None
         self._last_end = 0.0
+        self._arrived = 0.0       # when the operation being worked on came in (time log)
         self.version_refused = False         # the server said this protocol version is not served
 
     # --- link to AgentOffice ----------------------------------------------------
@@ -222,6 +224,7 @@ class Session:
             return
         self.current = op
         self.last = {"session_id": op.session_id, "operation_id": op.id, "state": "in_progress"}
+        self._arrived = time.monotonic()
         self._task = asyncio.create_task(self._perform(op, self.run))
 
     async def _on_cancel(self, msg: dict) -> None:
@@ -265,16 +268,22 @@ class Session:
 
     async def _perform(self, op: Operation, run: Run) -> None:
         agent_log.set_tag(f"{self.device.device_id}/{op.seq or op.id[:8]}")
+        tl = timing.start(op.skill)
+        # How long AgentOffice took to send this operation after the last result went
+        # out (its planning, the model on its side, a person deciding...).
+        gap = (self._arrived - self._last_end) if self._last_end and self._arrived else None
         await self._emit(message("started", id=op.id))
         wait = run.delay_ms / 1000 - (time.monotonic() - self._last_end)
         started = time.monotonic()
         cancelled = False
         try:
             if self._last_end and wait > 0:
-                await asyncio.sleep(wait)
-            await self.device.status(run.id, f"Bước {op.seq}/{op.total or run.total}: "
-                                     f"{op.skill} {op.description}"[:160], op.seq,
-                                     op.total or run.total)
+                with timing.step("chờ delay_ms"):
+                    await asyncio.sleep(wait)
+            with timing.step("báo trạng thái"):
+                await self.device.status(run.id, f"Bước {op.seq}/{op.total or run.total}: "
+                                         f"{op.skill} {op.description}"[:160], op.seq,
+                                         op.total or run.total)
             log(f"thao tác {op.skill} bắt đầu")
             outcome = await self.actions.run(op, run.allowed_windows, run.processes)
         except asyncio.CancelledError:
@@ -285,8 +294,11 @@ class Session:
             outcome = Outcome().fail("stopped", "stopped", "stopped in the middle of the operation")
             cancelled = True
         elapsed = int((time.monotonic() - started) * 1000)
-        res = await self._result(op, outcome, elapsed, upload=not cancelled)
+        with timing.step("gửi ảnh + kết quả"):
+            res = await self._result(op, outcome, elapsed, upload=not cancelled)
         log(f"thao tác {op.skill} -> {res['status']} (acted={res['acted']}, {elapsed} ms)")
+        timing.finish(tl, f"AgentOffice gửi thao tác này sau {gap:.1f} s" if gap is not None
+                      else "thao tác đầu của phiên")
         self.results[op.id] = res
         self.last = {"session_id": op.session_id, "operation_id": op.id, "state": "done"}
         self.current = None
@@ -299,7 +311,8 @@ class Session:
             if frame is None or not upload or self.uploader is None:
                 continue
             try:
-                shots[role] = await self.uploader(op.session_id, op.id, role, frame)
+                with timing.timed("tải ảnh lên", role):
+                    shots[role] = await self.uploader(op.session_id, op.id, role, frame)
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - the operation result still goes out
@@ -326,7 +339,8 @@ class Session:
             if data is None or not upload or self.uploader is None:
                 return None
             try:
-                return await self.uploader(op.session_id, op.id, role, data)
+                with timing.timed("tải ảnh lên", role):
+                    return await self.uploader(op.session_id, op.id, role, data)
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - the operation result still goes out

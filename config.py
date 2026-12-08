@@ -32,7 +32,7 @@ OFFICE_URL = os.environ.get("OFFICE_URL", "")
 OFFICE_CA_FILE = os.environ.get("OFFICE_CA_FILE", "")
 # Machine keys (machine_key) of the paired devices. A secret: written 0600.
 EXECUTOR_KEYS = os.environ.get("EXECUTOR_KEYS", str(HERE / "executor_keys.json"))
-EXECUTOR_VERSION = "0.6.5"
+EXECUTOR_VERSION = "0.6.6"
 # `hello.group`: the machines of one linux-agent share its GPU, so AgentOffice runs one
 # run at a time per group. Default: this host's name (same for every paired device).
 EXECUTOR_GROUP = (os.environ.get("EXECUTOR_GROUP", "").strip() or socket.gethostname())[:128]
@@ -161,6 +161,12 @@ GROUND_FULLRES = _flag("GROUND_FULLRES", "false")
 GROUND_COORD = os.environ.get("GROUND_COORD", "auto").lower()
 if GROUND_COORD == "auto":
     GROUND_COORD = "image" if GROUND_IS_TARS else "norm1000"
+
+# --- time log (executor/timing.py) -------------------------------------------------
+# on = one "⏱" summary line per operation (where its time went) + a line for each step
+# slower than TIMING_SLOW_S (0 = every model call / screenshot / device command); off = none.
+TIMING_LOG = os.environ.get("TIMING_LOG", "on").strip().lower()
+TIMING_SLOW_S = float(os.environ.get("TIMING_SLOW_S", "2"))
 
 # --- debugging --------------------------------------------------------------------
 # Screenshots hold business data and the protocol says the machine keeps none,
