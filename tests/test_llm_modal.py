@@ -219,7 +219,9 @@ def _config_in_child(env: dict) -> subprocess.CompletedProcess:
              if not k.startswith(("MODAL_", "LLM_", "OLLAMA_", "GROUND_"))}
     clean.update({"MODAL_URL": "", "MODAL_MODEL": "", "MODAL_TOKEN_ID": "",
                   "MODAL_TOKEN_SECRET": "", "GROUND_HOST": "", "GROUND_MODEL": "",
-                  "MODAL_AUTH": "headers", "LLM_PROVIDER": "ollama"})
+                  "MODAL_AUTH": "headers", "LLM_PROVIDER": "ollama",
+                  # The Vietnamese error text must reach us as UTF-8 (Windows: cp1252).
+                  "PYTHONIOENCODING": "utf-8"})
     clean.update(env)
     code = ("import config as c; print(c.LLM_PROVIDER, c.MODEL, c.GROUND_MODEL, "
             "c.GROUND_SHARED, c.LLM_PLACE)")

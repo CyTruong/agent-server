@@ -3,7 +3,9 @@ Everything the executor knows about the PC comes from these images.
 
 A screenshot is a `device_call screenshot`; the image itself comes back as a
 separate `frame` message (armed BEFORE the call, since the frame can arrive
-before the device_result).
+before the device_result). Since 2026-12-09 the PC uploads it straight to the
+relay (one-time ticket the relay puts on the call); the ESP32 only passes the
+ticket on. The frame message is unchanged.
 """
 import asyncio
 import math
@@ -15,7 +17,7 @@ from config import DEVICE_TIMEOUT, MAX_RETRIES
 from imaging import crop_image, image_size
 from relay_client import new_request_id
 
-FRAME_TIMEOUT = 12.0   # device_result -> frame: the PC encodes and uploads a JPEG
+FRAME_TIMEOUT = 12.0   # device_result -> frame: the PC encodes and uploads to the relay
 # capture_native: the PC agent sends a region at native resolution as PNG only up to
 # 921 600 px and 170 KB (else smaller / JPEG). Measured 2026-12-05 on a 1286x725 form:
 # 1 shot -> 1279x721 JPEG; 2 bands of ~365 rows -> PNG 50-60 KB, 0.8 s each.
