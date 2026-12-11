@@ -50,6 +50,11 @@ JOIN_GAP = 3          # px between blocks of one header
 ROW_LINE_SHARE = 0.5  # a horizontal line across this share of a table splits its rows
 PART_LINE_SHARE = 0.7  # a vertical line down this share of a cell splits it
 TIER_SHARE = 0.8      # a header tier is covered by its cells across this share of the table
+ROW_LINE_DARK = 45    # grey levels under the table body's: a line that ends a row (0.6.7)
+SHIFT_MIN = 0.98      # a strip of the table body found in the scan before this well (0.6.8),
+SHIFT_UNIQUE = 0.05   # ... this much better than anywhere else (rows that look alike),
+SHIFT_VOTES = 2       # ... by at least this many strips agreeing on one shift (±1 px)
+SHIFT_SNAP = 4        # px: a row line of the scan before, moved, on a line of this picture
 ROW0_TOL = 4          # px: the first row starts this close under the header
 SAME_PIXELS = 0.97    # share of a region's pixels within SAME_GREY: "it did not change"
 SAME_GREY = 12
@@ -729,14 +734,151 @@ def _header_tiers(cells: list) -> tuple:
     return None, "không còn tầng tiêu đề nào"
 
 
+def _bands(seps: list, unit: int) -> list:
+    """The bands between consecutive lines, each split in sub-rows [(y0, y1)] of
+    about one header tier."""
+    bands = []
+    for a, b in zip(seps, seps[1:]):
+        n = max(1, round((b - a) / max(1, unit)))
+        bands.append([(a + round(k * (b - a) / n), a + round((k + 1) * (b - a) / n))
+                      for k in range(n)])
+    return bands
+
+
+def _within(bands: list, lines: list) -> list:
+    """The sub-rows of `bands` grouped by the stretches between `lines` (a sub-row
+    goes where its middle is): the rows between the dark lines, each sub-row where
+    the faint lines put it."""
+    subs = [sb for b in bands for sb in b]
+    return [[sb for sb in subs if a <= (sb[0] + sb[1]) / 2 < b] for a, b in zip(lines, lines[1:])]
+
+
+def _keep(subs: list, unit: int) -> list:
+    """Sub-rows under 0.7 tier are left out."""
+    return [sb for sb in subs if sb[1] - sb[0] >= unit * 0.7]
+
+
+def _row_groups(bands: list, t: int, unit: int) -> list | None:
+    """[(first sub index, [(y0, y1) of its sub-rows])] per row of a table when the
+    lines mark its rows: every band t sub-rows, the first and the last maybe fewer.
+    A first band of fewer is the BOTTOM of a row whose top is hidden under the header
+    - the table scrolled by part of a row (0.6.7, AgentOffice run 2026-12-10 10:47:
+    one notch of 受発注同時入力's 明細 showed the last two tiers of 002 first, and t
+    sub-rows counted from the top made every row one tier off). None otherwise.
+    Steel's 明細: rows end on a dark line (grey ~153), the tiers of a white row on a
+    faint one (~238, none in a shaded row): the dark lines are tried first."""
+    by_band = [b for b in (_keep(b, unit) for b in bands) if b]
+    counts = [len(b) for b in by_band]
+    if (t >= 2 and len(counts) >= 2 and max(counts) == t
+            and all(n == t for n in counts[1:-1])):
+        return [(t - len(b) if i == 0 else 0, b) for i, b in enumerate(by_band)]
+    return None
+
+
+def _body_shift(before: np.ndarray, now: np.ndarray, x0: int, x1: int, top: int,
+                before_bottom: int, bottom: int, unit: int) -> int | None:
+    """How far a table's body moved since the scan before (px; + = up, the table
+    scrolled down), or None. Strips of the body as it is now, two tiers tall, are
+    looked for in the body before: a strip found well (SHIFT_MIN) and nowhere else
+    nearly as well (SHIFT_UNIQUE) votes; the rows come in by the scroll match
+    nowhere and do not. At least SHIFT_VOTES strips, and two thirds of the voters,
+    must agree (a value typed in between spoils a strip or two, not the vote).
+    AgentOffice run 2026-12-10 10:37: one notch down, every strip of the rows seen
+    before at +80 px with 1.000; the strips of the new rows at most 0.81."""
+    ref = before[top:before_bottom, x0:x1].astype(np.float32)
+    h = 2 * unit
+    if x1 - x0 < 20 or ref.shape[0] < h + 2:
+        return None
+    n = h * (x1 - x0)
+    # the strip's rows against the reference's: matchTemplate's TM_CCOEFF_NORMED
+    # (a strip as wide as the reference took cv2 2.4 s per scan, this a few ms)
+    c1 = np.concatenate([[0.0], np.cumsum(ref.sum(axis=1, dtype=np.float64))])
+    c2 = np.concatenate([[0.0], np.cumsum((ref.astype(np.float64) ** 2).sum(axis=1))])
+    places = ref.shape[0] - h + 1
+    s1 = c1[h:h + places] - c1[:places]
+    var_ref = np.maximum(c2[h:h + places] - c2[:places] - s1 * s1 / n, 1e-6)
+    votes = []
+    for y in range(top, bottom - h + 1, max(1, unit)):
+        strip = now[y:y + h, x0:x1].astype(np.float32)
+        if float(strip.std()) < 4:
+            continue                              # empty: matches anywhere
+        strip -= strip.mean()
+        dots = ref @ np.ascontiguousarray(strip.T)   # (reference rows, strip rows)
+        num = sum(dots[i:i + places, i].astype(np.float64) for i in range(h))
+        res = num / np.sqrt(var_ref * float((strip.astype(np.float64) ** 2).sum()))
+        k = int(np.argmax(res))
+        best = float(res[k])
+        if best < SHIFT_MIN:
+            continue
+        far = np.abs(np.arange(len(res)) - k) > max(2, unit // 2)
+        if far.any() and float(res[far].max()) > best - SHIFT_UNIQUE:
+            continue
+        votes.append(top + k - y)
+    if not votes:
+        return None
+    dy = max(set(votes), key=lambda v: sum(abs(u - v) <= 1 for u in votes))
+    agree = sum(abs(v - dy) <= 1 for v in votes)
+    if agree < SHIFT_VOTES or 3 * agree < 2 * len(votes):
+        return None
+    return dy
+
+
+def _moved_lines(rows: list, dy: int, seps: list, top: int, bottom: int) -> list | None:
+    """The lines that end the rows of a table now, from its rows in the scan before
+    moved by `dy` (_body_shift), each on a line of this picture (SHIFT_SNAP); in the
+    part the scroll brought in, one row pitch (the scan before's whole rows) after
+    the other, again each on a line. [top, ..., bottom], or None: a moved row line
+    or a pitch with no line there (the picture does not bear the shift out)."""
+    whole = [r["box"][3] for r in rows if not r.get("cut")]
+    if not whole:
+        return None
+    pitch = float(np.median(whole))
+
+    def snap(y):
+        near = [s for s in seps if abs(s - y) <= SHIFT_SNAP]
+        return min(near, key=lambda s: abs(s - y)) if near else None
+
+    ends = [r["box"][1] + r["box"][3] for r in rows[:-1]]
+    if not rows[-1].get("cut"):
+        ends.append(rows[-1]["box"][1] + rows[-1]["box"][3])
+    lines = []
+    for e in ends:
+        y = e - dy
+        if top + SHIFT_SNAP < y < bottom - SHIFT_SNAP:
+            s = snap(y)
+            if s is None:
+                return None
+            lines.append(s)
+    if not lines:
+        return None
+    while lines[-1] + pitch < bottom - SHIFT_SNAP:       # rows come in at the bottom
+        s = snap(lines[-1] + pitch)
+        if s is None or s <= lines[-1]:
+            return None
+        lines.append(s)
+    while lines[0] - pitch > top + SHIFT_SNAP:           # ... or at the top
+        s = snap(lines[0] - pitch)
+        if s is None or s >= lines[0]:
+            return None
+        lines.insert(0, s)
+    return [top] + lines + [bottom]
+
+
+def _flat_rows(bands: list, t: int, unit: int) -> list:
+    """t sub-rows from the top (lines under every sub-row, or none: as before 0.6.7)."""
+    subs = [sb for b in bands for sb in b]
+    return [(0, _keep(subs[r * t:(r + 1) * t], unit)) for r in range((len(subs) + t - 1) // t)]
+
+
 def _doubt(rows: list, tiers: int, body_top: int) -> str | None:
     """Why the rows of a table do not hold together, or None (the checks AgentOffice
-    makes before using a table, §4 of its request of 2026-12-05)."""
+    makes before using a table, §4 of its request of 2026-12-05). The first row may
+    be cut too (its top hidden under the header: the table scrolled, 0.6.7)."""
     if not rows:
         return "không có dòng nào"
     if abs(rows[0]["box"][1] - body_top) > ROW0_TOL:
         return f"dòng đầu bắt đầu ở y {rows[0]['box'][1]}, tiêu đề hết ở y {body_top}"
-    for row in rows[:-1]:
+    for row in rows[1:-1] if rows[0].get("cut") else rows[:-1]:
         if row["subs"] != tiers:
             return f"dòng {row['r']} có {row['subs']} dòng con, tiêu đề có {tiers} tầng"
     return None
@@ -814,29 +956,59 @@ def _grids(img, gray, hl, vl, comps: list, prior: Prior | None = None,
                 seps.append(yy)
         if body_bottom - seps[-1] >= 4:
             seps.append(body_bottom)
-        # bands between lines -> sub-rows of about one header tier each
-        subs = []
-        for a, b in zip(seps, seps[1:]):
-            n = max(1, round((b - a) / max(1, unit)))
-            for k in range(n):
-                y0 = a + round(k * (b - a) / n)
-                y1 = a + round((k + 1) * (b - a) / n)
-                subs.append((y0, y1))
+        # rows: between the dark lines, else between any lines, else t sub-rows from
+        # the top (_row_groups); each band split in sub-rows of about one header tier
         t = len(tiers)
+        body_grey = float(np.median(gray[body_top:body_bottom, hx:hx + hw]))
+        dark = [seps[0]] + [yy for yy in seps[1:-1] if any(
+            body_grey - float(np.median(gray[y, hx:hx + hw])) >= ROW_LINE_DARK
+            for y in range(yy, min(yy + 3, body_bottom)))] + seps[-1:]
+        bands = _bands(seps, unit)
         bar = _scrollbar(gray, tiers, body_top, body_bottom)
+        by_dark = _row_groups(_within(bands, dark), t, unit)
+        groups, shift_why = None, None
+        # the same table scanned before (its header where this one is: the header
+        # of the focused column changes colour while values are typed - run 10:37,
+        # 7 of 35 scans): where its rows went (_body_shift) must say the same as
+        # the dark lines - neither can be wrong unnoticed
+        same = before if before is not None else next(
+            (pg for pg in (prior.grids if prior is not None else [])
+             if all(abs(a - b) <= 2 for a, b in zip(pg["header"]["box"], (hx, hy, hw, hh)))),
+            None)
+        if same is not None and t >= 2 and same.get("rows"):
+            bx, by, bw, bh = same["box"]
+            dy = _body_shift(prior.gray, gray, hx, bar[0] if bar is not None else hx + hw,
+                             body_top, by + bh, body_bottom, unit)
+            if dy is not None:
+                lines = _moved_lines(same["rows"], dy, seps, body_top, body_bottom)
+                moved = _row_groups(_within(bands, lines), t, unit) if lines else None
+                if moved is None:
+                    shift_why = (f"bảng dịch {dy} px so với lần quét trước nhưng các dòng "
+                                 f"cũ dời đi không khớp đường kẻ của ảnh này")
+                elif by_dark is not None and by_dark != moved:
+                    shift_why = (f"bảng dịch {dy} px so với lần quét trước: chia dòng theo "
+                                 f"phép dịch và theo đường kẻ đậm khác nhau")
+                else:
+                    groups = moved
+                    notes.append(f"bảng {[hx, hy]}: dịch {dy} px so với lần quét trước, "
+                                 + ("khớp đường kẻ đậm" if by_dark is not None
+                                    else "chia dòng theo phép dịch (không đủ đường kẻ đậm)"))
+        if groups is None:
+            groups = (by_dark
+                      or _row_groups(bands, t, unit)
+                      or _flat_rows(bands, t, unit))
         rows, layout = [], []
-        for r in range((len(subs) + t - 1) // t):
-            part = [sb for sb in subs[r * t:(r + 1) * t] if sb[1] - sb[0] >= unit * 0.7]
+        for r, (first, part) in enumerate(groups):
             if not part:
                 break
             y0, y1 = part[0][0], part[-1][1]
             row = {"r": r, "box": [hx, y0, hw, y1 - y0], "subs": len(part)}
             if len(part) < t:
-                row["cut"] = True                 # the last row, partly shown
+                row["cut"] = True                 # a row partly shown (top or bottom)
             rows.append(row)
-            layout += [(r, s, sy0, sy1) for s, (sy0, sy1) in enumerate(part)]
+            layout += [(r, first + s, sy0, sy1) for s, (sy0, sy1) in enumerate(part)]
         if why is None:
-            why = _doubt(rows, t, body_top)
+            why = shift_why or _doubt(rows, t, body_top)
         if why is not None:
             notes.append(f"bảng {list(area)}: {why} -> bỏ bảng, không trả ô nào của nó")
             used.append(area)

@@ -1,0 +1,135 @@
+{
+ "device": "test1",
+ "allowed": [
+  "Steel Office Sim*",
+  "*Steel Office Sim*",
+  "受発注*入力*"
+ ],
+ "ops": [
+  {
+   "name": "w1_open_order",
+   "op": {
+    "skill": "open_window",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "processes": [
+      "Steel Office Sim.exe"
+     ]
+    }
+   }
+  },
+  {
+   "name": "s1",
+   "op": {
+    "skill": "scan_form",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "down1",
+   "component": {
+    "scan": "s1",
+    "at": [
+     36,
+     311
+    ]
+   },
+   "op": {
+    "skill": "scroll",
+    "value": "down",
+    "capture": "after",
+    "target": {
+     "description": "the table (column 区分) in the window 受発注*入力*",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "steps": 1
+    }
+   }
+  },
+  {
+   "name": "s2",
+   "op": {
+    "skill": "scan_form",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "down2",
+   "component": {
+    "scan": "s2",
+    "at": [
+     36,
+     311
+    ]
+   },
+   "op": {
+    "skill": "scroll",
+    "value": "down",
+    "capture": "after",
+    "target": {
+     "description": "the table (column 区分) in the window 受発注*入力*",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "steps": 1
+    }
+   }
+  },
+  {
+   "name": "s3",
+   "op": {
+    "skill": "scan_form",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "up2",
+   "component": {
+    "scan": "s3",
+    "at": [
+     36,
+     311
+    ]
+   },
+   "op": {
+    "skill": "scroll",
+    "value": "up",
+    "capture": "after",
+    "target": {
+     "description": "the table (column 区分) in the window 受発注*入力*",
+     "window": "受発注*入力*"
+    },
+    "options": {
+     "steps": 2
+    }
+   }
+  },
+  {
+   "name": "s4",
+   "op": {
+    "skill": "scan_form",
+    "target": {
+     "description": "受発注同時入力 window",
+     "window": "受発注*入力*"
+    },
+    "options": {}
+   }
+  }
+ ]
+}

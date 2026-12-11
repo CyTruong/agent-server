@@ -67,6 +67,8 @@ from .protocol import (
     COMPONENT_SKILLS,
     ENCODINGS,
     NEEDS_TARGET,
+    SCROLL_STEPS_MAX,
+    SCROLL_WAYS,
     SKILLS,
     Operation,
     error,
@@ -280,6 +282,10 @@ PARK_CLEAR = 4          # px kept between the point and any box
 # and the blinking text caret (~0.5 s on, ~0.5 s off) is left out of the picture of a
 # field just typed into: a second picture CARET_WAIT s later, the one without it sent.
 CARET_WAIT = 0.55
+# 0.6.7 `scroll` (AgentOffice 2026-12-10, the 明細 table of 受発注同時入力 longer than the
+# screen): the wheel turned with the mouse over target.component, then this long for
+# the table to be drawn again before the screenshot after.
+SCROLL_SETTLE = 0.3
 CARET_W = 4             # px: the two pictures differ only in a strip this narrow...
 CARET_H = 0.4           # ...and at least this share of the picture's height tall
 SHOT_UNION_PX = 300_000  # boxes this close together are captured in one shot
@@ -634,6 +640,16 @@ class Actions:
                              "or not allowed")
         if k == "move_pointer" and op.component is None:
             raise ActionStop("failed", "missing_target", "move_pointer needs target.component")
+        if k == "scroll":
+            if op.component is None:
+                raise ActionStop("failed", "missing_target", "scroll needs target.component")
+            if value not in SCROLL_WAYS:
+                raise ActionStop("failed", "value", "the value of scroll must be down/up")
+            steps = opt.get("steps", 1)
+            if (not isinstance(steps, int) or isinstance(steps, bool)
+                    or not 1 <= steps <= SCROLL_STEPS_MAX):
+                raise ActionStop("failed", "options",
+                                 f"steps must be a whole number 1..{SCROLL_STEPS_MAX}")
         if k == "scan_form":
             if not op.window:
                 raise ActionStop("failed", "missing_target", "scan_form needs target.window")
@@ -759,6 +775,11 @@ class Actions:
         looked at. A box of a scan_form map: that box and the also_shoot boxes."""
         if self._comp is not None and self._comp_origin and self.d.scr_w:
             ox, oy = self._comp_origin
+            table = self._table_of(self._comp) if op.skill == "scroll" else None
+            if table is not None:
+                # the wheel redraws the whole table (its header too, in some grids)
+                x, y, w, h = table
+                return self._fractions(ox + x - 6, oy + y - 6, w + 12, h + 12)
             boxes = [self._comp] + [c for c in (self._fmap.comp(i) for i in
                                                 (op.options.get("also_shoot") or [])) if c]
             x0 = min(ox + c.box[0] for c in boxes) - 6
@@ -771,6 +792,17 @@ class Actions:
             return None
         x, y, w, h = self._box(out.point["x"], out.point["y"], 450, 22, 450, 22)
         return self._fractions(x, y, w, h)
+
+    def _table_of(self, comp) -> tuple | None:
+        """The box (client pixels) of the table a cell of the map belongs to, or None."""
+        gid = (comp.grid or {}).get("id")
+        if gid is None or self._fmap is None:
+            return None
+        for g in self._fmap.grids:
+            box = g.get("box") if isinstance(g, dict) else None
+            if g.get("id") == gid and isinstance(box, (list, tuple)) and len(box) == 4:
+                return tuple(int(v) for v in box)
+        return None
 
     def _fractions(self, x: int, y: int, w: int, h: int) -> tuple:
         sw, sh = self.d.scr_w or 1, self.d.scr_h or 1
@@ -2419,6 +2451,44 @@ class Actions:
         out.point = {"x": point[0], "y": point[1]}
         out.confidence = 0.9
         return False
+
+    async def _skill_scroll(self, op: Operation, out: Outcome) -> bool:
+        """The mouse wheel turned options.steps notches (value down / up) with the mouse
+        over the middle of target.component - a cell of a table (0.6.7, asked by
+        AgentOffice 2026-12-10: the 明細 table of 受発注同時入力 shows 4 rows, a slip can
+        have 28). No click, no key, no window raised: a click could move the grid's
+        current row and F10 would copy the wrong one. The mouse then goes to a blank
+        point of the map close by (nothing lit up under it in the scan_form that follows).
+        form_changed: whether the window's picture changed (the table moved). Whether
+        it moved FAR ENOUGH is AgentOffice's call (it scans again and reads the rows)."""
+        d, fmap, comp = self.d, self._fmap, self._comp
+        before = d.raw_frame
+        origin = self._locate_map(before)
+        if origin is None:
+            raise ActionStop("not_found", "map_stale",
+                             f"the window of map '{fmap.map_id}' is not on the screen as scanned "
+                             "(moved away, covered or changed)")
+        x, y, w, h = comp.box
+        sx, sy = origin[0] + x + w // 2, origin[1] + y + h // 2
+        if not (0 <= sx < d.scr_w and 0 <= sy < d.scr_h):
+            raise ActionStop("not_found", "map_stale", f"box {comp.id} is off the screen now")
+        self._comp_origin, self._comp_before = origin, before
+        steps = int(op.options.get("steps", 1))
+        await d.move(sx, sy)                 # the wheel scrolls what is under the mouse
+        await d.call("scroll", {"amount": -steps if op.value == "down" else steps})
+        out.point = {"x": sx, "y": sy}
+        await asyncio.sleep(SCROLL_SETTLE)
+        point = self._park_point(origin, [comp])
+        if point is not None:
+            await d.park(*point)
+        await d.screenshot()
+        out.form_changed, out.changed_box = self._changes(origin, [])
+        log(f"scroll: {op.value} {steps} nấc tại ô {comp.id} ({sx},{sy}); "
+            + ("cửa sổ đã đổi" if out.form_changed else
+               "cửa sổ không đổi (bảng không cuộn?)" if out.form_changed is False else
+               "không so được ảnh trước/sau"))
+        out.confidence = 0.9
+        return True
 
     async def _skill_wait(self, op: Operation, out: Outcome) -> bool:
         """Look again about every second until it shows up; the operation's own

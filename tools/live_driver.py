@@ -82,7 +82,8 @@ async def main(spec_path: str, outdir: str) -> None:
         out = await actions.run(parse_operation(msg), spec["allowed"])
         keep = {k: getattr(out, k) for k in ("status", "error", "window", "window_source",
                                              "window_entry", "read_back", "read_back_source",
-                                             "confidence", "point", "dialogs")}
+                                             "confidence", "point", "dialogs", "form_changed",
+                                             "changed_box")}
         keep["touched"] = device.touched
         if out.form is not None:
             forms[item["name"]] = out.form
