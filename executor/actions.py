@@ -67,9 +67,12 @@ from .protocol import (
     COMPONENT_SKILLS,
     ENCODINGS,
     NEEDS_TARGET,
+    RESCAN_WAYS,
     SCROLL_STEPS_MAX,
     SCROLL_WAYS,
     SKILLS,
+    STOP_IF_CHANGED_MAX,
+    TYPE_MANY_MAX,
     Operation,
     error,
 )
@@ -223,7 +226,7 @@ def _blank(text: str | None) -> bool:
 CLEAR_WITH = ("select_all", "line", "none")   # options.clear_with (2026-12-05)
 # Skills that act inside target.window: it is brought to the front first. Not `wait`
 # (it waits for that window to come) nor `read` (looks only).
-BRING_FORWARD = frozenset({"click", "type", "select", "check", "key"})
+BRING_FORWARD = frozenset({"click", "type", "select", "check", "key", "type_many"})
 # Skills whose first click lands on the element itself: that click brings its window up
 # (checked right after); `key` has no element: the target's title bar is clicked first.
 SWITCH_BY_ELEMENT = frozenset({"click", "type", "select", "check"})
@@ -291,6 +294,14 @@ CARET_H = 0.4           # ...and at least this share of the picture's height tal
 SHOT_UNION_PX = 300_000  # boxes this close together are captured in one shot
 TICK_INK = 0.12         # share of dark pixels inside a check box / radio: it is set
 TITLE_PART = 400        # px of a title bar, from its left, where the title text is
+# 0.7.0: a title bar on the screenshot the same as when it was checked natively (then
+# no new capture): at most STRIP_PIXELS_MAX pixels differ by over STRIP_PIXEL levels,
+# and STRIP_MEAN on average
+STRIP_PIXEL, STRIP_PIXELS_MAX, STRIP_MEAN = 40, 2, 3.0
+# type_many (0.7.0): a table moved more than this (px) is looked for after each cell;
+# a box named in options.stop_if_changed changed when this many of its pixels did
+MOVE_MAX = 200
+WATCH_PIXELS = 3
 REGION_ROW_MIN = 12     # ... at least (px)
 
 
@@ -330,6 +341,11 @@ class Outcome:
     also_missing: list = field(default_factory=list)  # also_shoot ids not in the map
     form_changed: bool | None = None
     changed_box: list | None = None    # [x, y, w, h] relative to the client area
+    # type_many (0.7.0): one record per cell (result.cells), their pictures by index
+    cells: list | None = None
+    cell_pngs: dict = field(default_factory=dict)
+    cells_done: int | None = None
+    cells_stop: dict | None = None     # where and why the cells stopped (null: all done)
 
     def fail(self, status: str, code: str, text: str) -> "Outcome":
         self.status, self.error = status, error(code, text)
@@ -433,6 +449,15 @@ def caret_free(first: bytes, second: bytes) -> bytes:
     return first if a[strip].mean() > b[strip].mean() else second
 
 
+def same_strip(a, b) -> bool:
+    """Two greys of one title bar off two screenshots are the same picture: JPEG noise
+    only (a few levels), no glyph turned grey (~100 levels on the text)."""
+    if a is None or b is None or a.shape != b.shape:
+        return False
+    diff = np.abs(a.astype(np.int16) - b.astype(np.int16))
+    return int((diff > STRIP_PIXEL).sum()) <= STRIP_PIXELS_MAX and float(diff.mean()) <= STRIP_MEAN
+
+
 def parse_toggles(text: str | None, count: int) -> dict:
     """number -> (tick, locked), each True / False / None, from the answer to
     TOGGLE_PROMPT; {} when it is not JSON."""
@@ -530,6 +555,13 @@ class Actions:
         self._switch_from: str | None = None  # the entry in front before that click
         self._greyed: Window | None = None    # a window named in front but greyed (last look)
         self._field_frame: bytes | None = None  # screenshot of the field before it was clicked
+        self._caret: tuple | None = None        # (origin, comp, time) of a field picture
+                                                # that still needs its caret check
+        # map_id -> (origin, grey strip off the screenshot) of the title bar last checked
+        # natively and found active (0.7.0: the same strip again needs no capture)
+        self._bars_ok: dict = {}
+        self._batch: list = []                  # type_many: (box, cell request) in order
+        self._watch: list = []                  # type_many: boxes of options.stop_if_changed
         # scan_form maps, by session (kept with the device; dropped at session_end)
         if not isinstance(getattr(device, "maps", None), MapStore):
             device.maps = MapStore()
@@ -563,7 +595,9 @@ class Actions:
         self._fmap = self._comp = self._comp_origin = self._comp_before = None
         self._wmap = None
         self._comp_patch = None
+        self._caret = None
         self._lesson = None
+        self._batch, self._watch = [], []
         self._deadline = time.monotonic() + op.timeout_s
         self.d.guard = None if op.skill == "open_window" else self._guard
         try:
@@ -650,6 +684,8 @@ class Actions:
                     or not 1 <= steps <= SCROLL_STEPS_MAX):
                 raise ActionStop("failed", "options",
                                  f"steps must be a whole number 1..{SCROLL_STEPS_MAX}")
+        if k == "type_many":
+            self._check_cells(op)
         if k == "scan_form":
             if not op.window:
                 raise ActionStop("failed", "missing_target", "scan_form needs target.window")
@@ -680,6 +716,78 @@ class Actions:
                 raise ActionStop("failed", "options", "prev_ok must be true/false")
             self._fmap, self._comp = fmap, box
             self.maps.touch(fmap)
+
+    def _check_cells(self, op: Operation) -> None:
+        """type_many: every cell is checked as a `type` on a target.component would
+        be, all before anything is touched; the boxes are kept in self._batch."""
+        opt = op.options
+        if not op.window:
+            raise ActionStop("failed", "missing_target", "type_many needs target.window")
+        if opt.get("encoding", "unicode") not in ENCODINGS:
+            raise ActionStop("unsupported", "encoding",
+                             f"encoding '{opt.get('encoding')}' is not supported (unicode only)")
+        if opt.get("rescan", "on_change") not in RESCAN_WAYS:
+            raise ActionStop("failed", "options", "rescan must be on_change/always/never")
+        fmap = self.maps.get(op.session_id, opt.get("map_id"))
+        if fmap is None:
+            raise ActionStop("not_found", "no_such_component",
+                             f"no map '{str(opt.get('map_id'))[:40]}' in this session")
+        cells = opt.get("cells")
+        if not isinstance(cells, list) or not 1 <= len(cells) <= TYPE_MANY_MAX:
+            raise ActionStop("failed", "options", f"cells must be a list of 1..{TYPE_MANY_MAX}")
+        batch, seen = [], set()
+        for i, cell in enumerate(cells):
+            where = f"cells[{i}]"
+            if not isinstance(cell, dict):
+                raise ActionStop("failed", "options", f"{where} must be an object")
+            box = fmap.comp(cell.get("id"))
+            if box is None:
+                raise ActionStop("not_found", "no_such_component",
+                                 f"{where}: map '{fmap.map_id}' has no box {cell.get('id')!r}")
+            if box.id in seen:
+                raise ActionStop("failed", "options", f"{where}: box {box.id} is there twice")
+            seen.add(box.id)
+            sent = cell.get("box")
+            if (isinstance(sent, list) and len(sent) == 4
+                    and all(isinstance(v, (int, float)) for v in sent)
+                    and any(abs(int(a) - int(b)) > 4 for a, b in zip(sent, box.box))):
+                raise ActionStop("not_found", "no_such_component",
+                                 f"{where}: box {box.id} is {list(box.box)}, not {list(sent)}")
+            value = cell.get("value")
+            if not isinstance(value, str):
+                raise ActionStop("failed", "value", f"{where}: value must be a string")
+            if "\n" in value or "\r" in value:
+                raise ActionStop("failed", "multiline", f"{where}: multi-line values are not "
+                                 "supported (Enter may press the default button)")
+            try:
+                split_for_type(value)
+            except ValueError as e:
+                raise ActionStop("failed", "value", f"{where}: {e}") from None
+            if cell.get("after_typing", "none") not in ("none", "tab", "enter"):
+                raise ActionStop("failed", "options", f"{where}: after_typing must be none/tab/enter")
+            how = cell.get("clear_with", "select_all")
+            if how not in CLEAR_WITH:
+                raise ActionStop("failed", "options",
+                                 f"{where}: clear_with must be select_all/line/none")
+            if how == "none" and value == "":
+                raise ActionStop("failed", "options",
+                                 f"{where}: clear_with none cannot empty a field (value \"\")")
+            if cell.get("prev_ok") is not None and not isinstance(cell.get("prev_ok"), bool):
+                raise ActionStop("failed", "options", f"{where}: prev_ok must be true/false")
+            batch.append((box, cell))
+        watch = opt.get("stop_if_changed") or []
+        if not isinstance(watch, list) or len(watch) > STOP_IF_CHANGED_MAX:
+            raise ActionStop("failed", "options",
+                             f"stop_if_changed must be a list of at most {STOP_IF_CHANGED_MAX} box ids")
+        boxes = []
+        for ident in watch:
+            box = fmap.comp(ident)
+            if box is None:
+                raise ActionStop("not_found", "no_such_component",
+                                 f"stop_if_changed: map '{fmap.map_id}' has no box {ident!r}")
+            boxes.append(box)
+        self._fmap, self._batch, self._watch = fmap, batch, boxes
+        self.maps.touch(fmap)
 
     async def _run(self, op: Operation, allowed: list, out: Outcome) -> None:
         self._check(op)
@@ -725,7 +833,7 @@ class Actions:
         after = d.raw_frame
         if op.capture != "none":
             out.frame_after = after
-        if acted and after is not None:
+        if acted and after is not None and op.skill != "type_many":   # checked per cell
             # Only the screenshots tell what happened. Unchanged outside the spot the
             # action itself changes -> same window, no new dialog, no model call.
             if changed_outside(before, after, self._expected_change(op, out)):
@@ -734,6 +842,7 @@ class Actions:
                 if (win_after and is_new_dialog(win, win_after, d.scr_w * d.scr_h, allowed)
                         and not self._was_there(before, after, win_after)):
                     out.dialogs = [await self._dialog(win_after)]
+        await self._caret_picture(out)
 
     def _was_there(self, before: bytes | None, after: bytes, win: Window) -> bool:
         """The window now in front was already on the screen, unchanged, before the
@@ -1306,14 +1415,7 @@ class Actions:
         # A mouse input always gets a new look: a window can come to the front at any
         # moment of the seconds spent locating. Keys right after a look reuse it.
         if tool in POINT_TOOLS or seen.stale or now - seen.at > GUARD_MAX_AGE:
-            frame = await self.d.screenshot()
-            # After the click meant to bring target.window up, always a new look: two
-            # windows side by side change little on screen when they swap.
-            if changed_outside(seen.frame, frame, seen.keep) or self._switch_clicked:
-                self._accept(await self._window(frame), frame, f" (right before the {tool})")
-                seen = self._seen
-            else:
-                seen.frame, seen.at, seen.stale = frame, now, False
+            seen = await self._look(await self.d.screenshot(), tool, now)
         if tool in POINT_TOOLS:
             x, y = args.get("x", -1), args.get("y", -1)
             inside = await self._inside(seen.window, x, y)
@@ -1332,6 +1434,19 @@ class Actions:
         if tool == "click":
             seen.stale = True
             seen.keep = self._fractions(*self._box(args["x"], args["y"], 500, 120, 1200, 240))
+
+    async def _look(self, frame: bytes, tool: str, at: float) -> Seen:
+        """A new look at the window in front from `frame` (a screenshot started at `at`,
+        monotonic): the model reads it only when the screen changed since the last good
+        look, outside the spot the last click itself changes. After the click meant to
+        bring target.window up, always read: two windows side by side change little on
+        screen when they swap."""
+        seen = self._seen
+        if changed_outside(seen.frame, frame, seen.keep) or self._switch_clicked:
+            self._accept(await self._window(frame), frame, f" (right before the {tool})")
+            return self._seen
+        seen.frame, seen.at, seen.stale = frame, at, False
+        return seen
 
     def _margin(self) -> float:
         return WINDOW_MARGIN * max(self.d.scr_w, self.d.scr_h)
@@ -1585,10 +1700,13 @@ class Actions:
         return point[0], point[1], verified
 
     async def _settle(self) -> bytes:
-        """Screenshots until two in a row look the same (or SETTLE_SHOTS)."""
+        """Screenshots until two in a row look the same (or SETTLE_SHOTS). The first
+        one at once (0.6.9, 2026-12-12: -0.4 s a type / key / click): a screenshot itself
+        takes ~0.6 s, and two in a row the same still ends the wait."""
         prev = None
-        for _ in range(SETTLE_SHOTS):
-            await asyncio.sleep(SETTLE_DELAY)
+        for i in range(SETTLE_SHOTS):
+            if i:
+                await asyncio.sleep(SETTLE_DELAY)
             frame = await self.d.screenshot()
             if prev is not None and same_screen(prev, frame):
                 return frame
@@ -1650,6 +1768,23 @@ class Actions:
         pad = 3
         if bx - pad < 0 or by - pad < 0 or bx + bw + pad > d.scr_w or by + bh + pad > d.scr_h:
             return None
+        win = Window(fmap.title, box=fmap.moved_to(origin), entry=fmap.entry,
+                     source="template", active=True,
+                     bar_point=(bx + bw // 3, by + bh // 2))
+        strip = self._bar_strip(frame, bx, by, bw, bh)
+        known = self._bars_ok.get(fmap.map_id)
+        if strip is not None and known is not None and known[0] == origin \
+                and same_strip(known[1], strip):
+            # 0.7.0 (2026-12-16): the bar on this screenshot is pixel for pixel the one
+            # checked natively last time (same place, drawn active): no new capture.
+            # A greyed title (another window active) differs by ~100 grey levels on the
+            # text even on the 1280x720 screenshot (measured: darkest 0 vs 137).
+            if own:
+                self._comp_origin = self._comp_origin or origin
+            log("cửa sổ ở trước: nhận ra bằng ảnh đã quét, thanh tiêu đề y như lần kiểm tra "
+                "trước -> không chụp lại" + ("" if own else f" (bản đồ {fmap.map_id})"))
+            return win
+        self._bars_ok.pop(fmap.map_id, None)
         image, native = await d.capture_region(bx - pad, by - pad, bw + 2 * pad, bh + 2 * pad)
         if image is None or not native:
             return None
@@ -1665,14 +1800,31 @@ class Actions:
                                                         pad + dx:pad + dx + min(bw, TITLE_PART)]))
         if contrast is None or contrast < ACTIVE_CONTRAST:
             return None
-        win = Window(fmap.title, box=fmap.moved_to(origin), entry=fmap.entry,
-                     source="template", active=True,
-                     bar_point=(bx + bw // 3, by + bh // 2))
+        if strip is not None:
+            if len(self._bars_ok) >= 64:          # maps of old sessions
+                self._bars_ok.clear()
+            self._bars_ok[fmap.map_id] = (origin, strip)
         if own:
             self._comp_origin = self._comp_origin or origin
         log("cửa sổ ở trước: nhận ra bằng ảnh đã quét (scan_form) + thanh tiêu đề, không gọi model"
             + ("" if own else f" (bản đồ {fmap.map_id} của thao tác trước)"))
         return win
+
+    def _bar_strip(self, frame: bytes, bx: int, by: int, bw: int, bh: int):
+        """The title bar (screen box) as it is on a screenshot, grey, or None."""
+        d = self.d
+        if not frame or not (d.img_w and d.scr_w):
+            return None
+        k = d.img_w / d.scr_w
+        try:
+            gray = formscan.gray_of(frame)
+        except formscan.ScanError:
+            return None
+        x0, y0 = round(bx * k), round(by * k)
+        x1, y1 = round((bx + bw) * k), round((by + bh) * k)
+        if x0 < 0 or y0 < 0 or x1 > gray.shape[1] or y1 > gray.shape[0] or x1 - x0 < 8 or y1 - y0 < 4:
+            return None
+        return gray[y0:y1, x0:x1].copy()
 
     async def _target_point(self, op: Operation, out: Outcome, typing: bool = False) -> tuple:
         """(x, y, verified): the box of target.component, else located as before."""
@@ -1810,15 +1962,29 @@ class Actions:
         if comp.id not in pictures:
             pictures.update(await self._box_pictures(origin, [comp]))   # once more
         if acted and op.skill in ("type", "select") and comp.id in pictures:
-            await asyncio.sleep(CARET_WAIT)
-            again = await self._box_pictures(origin, [comp])
-            if comp.id in again:
-                pictures[comp.id] = caret_free(pictures[comp.id], again[comp.id])
+            # The second picture (caret) is taken by _caret_picture at the end of _run:
+            # the window check after the action fills the CARET_WAIT (0.6.9).
+            self._caret = (origin, comp, time.monotonic())
         out.field_png = pictures.get(comp.id)
         out.also_pngs = {str(c.id): pictures[c.id] for c in also if c.id in pictures}
         out.read_back = None
         if acted:
             out.form_changed, out.changed_box = self._changes(origin, [comp] + also)
+
+    async def _caret_picture(self, out: Outcome) -> None:
+        """The field just typed into pictured once more, CARET_WAIT s after the first
+        picture at least; field_shot = the one without the blinking caret. Only
+        screenshots / region captures lie between the two: no input."""
+        pending, self._caret = self._caret, None
+        if pending is None or not out.field_png:
+            return
+        origin, comp, first = pending
+        rest = CARET_WAIT - (time.monotonic() - first)
+        if rest > 0:
+            await asyncio.sleep(rest)
+        again = await self._box_pictures(origin, [comp])
+        if comp.id in again:
+            out.field_png = caret_free(out.field_png, again[comp.id])
 
     def _park_point(self, origin: tuple, boxes: list) -> tuple | None:
         """A screen point near `boxes` (client-area boxes of the map at `origin`) on
@@ -2154,7 +2320,13 @@ class Actions:
             await d.hotkey("shift+end")
             await d.key("delete")
             return
+        at = time.monotonic()
         before = await d.screenshot()
+        if d.guard is not None and self._seen is not None:
+            # This screenshot is also the guard's look right before Ctrl+A: the click
+            # just made the last look stale, and the guard took one more screenshot
+            # here (0.6.9, 2026-12-12: -0.57 s a type). Same checks, same moment.
+            await self._look(before, "hotkey", at)
         await d.hotkey("ctrl+a")
         await asyncio.sleep(SELECT_SETTLE)
         after = await d.screenshot()
@@ -2330,6 +2502,196 @@ class Actions:
             return True
         finally:
             log(f"type: thời gian từng bước: {steps}")
+
+    # --- type_many (0.7.0, 2026-12-16) -------------------------------------------------
+
+    async def _skill_type_many(self, op: Operation, out: Outcome) -> bool:
+        """Several boxes of one map typed into, in order, each the way `type` does it
+        (the box checked against the scan, click, the old text removed, paste,
+        after_typing, the screen settled) - the guard still looks before every input.
+        After each cell, before the next one:
+          1. anything changed outside the cell -> the window in front (by the map's
+             title bar): a new dialog or another window -> stop (`dialog` / `window`);
+          2. a table of the batch moved (it scrolled by itself) -> stop (`table_moved`):
+             the next box may now show another row;
+          3. a box of options.stop_if_changed changed -> stop (`watched_changed`).
+        Other changes (values filled in, totals) are only reported per cell. Then
+        the form is scanned again (options.rescan) and result.form is the new map."""
+        d, fmap = self.d, self._fmap
+        out.cells = [{"id": box.id, "status": "not_done"} for box, _ in self._batch]
+        out.cells_done, out.cells_stop = 0, None
+        grids = self._batch_tables()
+        acted = False
+        for i, (box, cell) in enumerate(self._batch):
+            rec = out.cells[i]
+            sub = replace(op, skill="type", value=cell["value"],
+                          options={k: cell[k] for k in ("after_typing", "clear_with", "prev_ok")
+                                   if k in cell},
+                          target=dict(op.target, component={"map_id": fmap.map_id, "id": box.id,
+                                                            "box": list(box.box)}))
+            self._comp, self._comp_patch, self._comp_before = box, None, None
+            steps = Steps()
+            try:
+                sx, sy, _ = await self._component_point(sub, out)
+                steps.mark("tìm ô")
+                rec["point"] = dict(out.point)
+                before = self._comp_before
+                self._field_frame = d.raw_frame
+                rec["status"] = "started"
+                acted = True
+                await d.click(sx, sy)
+                await self._clear(sub, sx, sy, emptying=sub.value == "")
+                if sub.value != "":
+                    await d.type_text(sub.value)
+                after_key = sub.options.get("after_typing", "none")
+                if after_key in ("tab", "enter"):
+                    await d.key(after_key)
+                steps.mark("nhập")
+                after = await self._settle()
+                steps.mark("chờ màn hình")
+            except ActionStop as stop:
+                rec["status"] = "failed"
+                rec["error"] = error(stop.code, stop.text)
+                out.cells_stop = {"at": i, "reason": "error"}
+                log(f"type_many: ô {i + 1}/{len(self._batch)} (khung {box.id}) dừng: {stop.code}")
+                await self._cells_end(op, out, rescan=stop.code == "map_stale")
+                raise
+            self._learn(Outcome())                    # the press went through
+            rec["status"] = "done"
+            out.cells_done = i + 1
+            origin = self._comp_origin
+            pictures = await self._box_pictures(origin, [box])
+            first = time.monotonic()
+            rec["form_changed"], rec["changed_box"] = self._changes(origin, [box])
+            reason = await self._after_cell(op, out, box, before, after, origin, grids)
+            if after_key == "none" and box.id in pictures:
+                # the caret stays in the box: a second picture CARET_WAIT later
+                rest = CARET_WAIT - (time.monotonic() - first)
+                if rest > 0:
+                    await asyncio.sleep(rest)
+                again = await self._box_pictures(origin, [box])
+                if box.id in again:
+                    pictures[box.id] = caret_free(pictures[box.id], again[box.id])
+            if box.id in pictures:
+                out.cell_pngs[i] = pictures[box.id]
+            steps.mark("chụp ô + kiểm tra")
+            log(f"type_many: ô {i + 1}/{len(self._batch)} (khung {box.id}): {steps}")
+            if reason:
+                out.cells_stop = {"at": i + 1, "reason": reason}
+                break
+        await self._cells_end(op, out, rescan=None)
+        return acted
+
+    def _batch_tables(self) -> list:
+        """Body boxes (client pixels x0, y0, x1, y1) of the tables the batch's cells
+        are in: below their header, which does not move when the rows scroll."""
+        ids = {(box.grid or {}).get("id") for box, _ in self._batch} - {None}
+        out = []
+        for g in self._fmap.grids if self._fmap else []:
+            if not isinstance(g, dict) or g.get("id") not in ids or not g.get("box"):
+                continue
+            x, y, w, h = (int(v) for v in g["box"])
+            head = (g.get("header") or {}).get("box")
+            top = int(head[1] + head[3]) if head else y
+            if y + h - top >= 20:
+                out.append((g.get("id"), (x, top, x + w, y + h)))
+        return out
+
+    async def _after_cell(self, op: Operation, out: Outcome, box, before: bytes | None,
+                          after: bytes, origin: tuple, grids: list) -> str | None:
+        """The checks after one cell of type_many; the reason to stop, or None."""
+        d = self.d
+        x, y, w, h = box.box
+        expected = self._fractions(origin[0] + x - 6, origin[1] + y - 6, w + 12, h + 12)
+        seen = self._seen
+        if before is not None and changed_outside(before, after, expected):
+            win_after = await self._window(after)
+            self._report(win_after, self._allowed)
+            if (win_after and is_new_dialog(seen.window if seen else None, win_after,
+                                            d.scr_w * d.scr_h, self._allowed)
+                    and not self._was_there(before, after, win_after)):
+                out.dialogs = [await self._dialog(win_after)]
+                log("type_many: có hộp thoại mới sau ô này -> dừng, không nhập ô kế tiếp")
+                return "dialog"
+            if not self._is_target(win_after, op.window):
+                log(f"type_many: cửa sổ ở trước giờ là '{(out.window or '?')[:60]}' -> dừng")
+                return "window"
+            self._seen = Seen(after, win_after, time.monotonic())
+        elif seen is not None:
+            seen.frame, seen.at, seen.stale = after, time.monotonic(), False
+        if before is not None and grids and d.img_w and d.scr_w:
+            k = d.img_w / d.scr_w
+            try:
+                a, b = formscan.gray_of(before), formscan.gray_of(after)
+            except formscan.ScanError:
+                a = b = None
+            for gid, (x0, y0, x1, y1) in grids if a is not None else []:
+                scaled = tuple(round(v * k) for v in (origin[0] + x0, origin[1] + y0,
+                                                      origin[0] + x1, origin[1] + y1))
+                dy = formscan.vertical_shift(a, b, scaled, round(MOVE_MAX * k))
+                if dy:
+                    log(f"type_many: bảng {gid} dịch ~{round(dy / k)} px sau ô này -> dừng "
+                        "(ô kế tiếp có thể đã là dòng khác)")
+                    return "table_moved"
+        for watched in self._watch:
+            if self._box_changed(before, after, origin, watched):
+                log(f"type_many: khung {watched.id} (stop_if_changed) đã đổi -> dừng")
+                return "watched_changed"
+        return None
+
+    def _box_changed(self, before: bytes | None, after: bytes, origin: tuple, box) -> bool:
+        """A box of the map looks different on two screenshots (its own pixels)."""
+        d = self.d
+        if before is None or not (d.img_w and d.scr_w):
+            return False
+        k = d.img_w / d.scr_w
+        try:
+            a, b = formscan.gray_of(before), formscan.gray_of(after)
+        except formscan.ScanError:
+            return False
+        if a.shape != b.shape:
+            return True
+        x, y, w, h = box.box
+        x0, y0 = round((origin[0] + x) * k), round((origin[1] + y) * k)
+        x1, y1 = round((origin[0] + x + w) * k), round((origin[1] + y + h) * k)
+        diff = np.abs(a[y0:y1, x0:x1].astype(np.int16) - b[y0:y1, x0:x1].astype(np.int16))
+        return int((diff > STRIP_PIXEL).sum()) >= WATCH_PIXELS
+
+    async def _cells_end(self, op: Operation, out: Outcome, rescan: bool | None) -> None:
+        """type_many is over (all done or stopped): form_changed / changed_box over all
+        the cells, and the form scanned again when options.rescan says so - not when a
+        dialog or another window is in front."""
+        boxes = [c["changed_box"] for c in out.cells if c.get("changed_box")]
+        if any(c.get("form_changed") for c in out.cells):
+            out.form_changed = True
+            if boxes:
+                x0 = min(b[0] for b in boxes)
+                y0 = min(b[1] for b in boxes)
+                x1 = max(b[0] + b[2] for b in boxes)
+                y1 = max(b[1] + b[3] for b in boxes)
+                out.changed_box = [x0, y0, x1 - x0, y1 - y0]
+        elif out.cells_done:
+            out.form_changed, out.changed_box = False, None
+        how = op.options.get("rescan", "on_change")
+        reason = (out.cells_stop or {}).get("reason")
+        if how == "never" or reason in ("dialog", "window"):
+            return
+        if rescan is None:
+            rescan = how == "always" or bool(out.form_changed) or reason in ("table_moved",
+                                                                              "watched_changed")
+        if not rescan:
+            return
+        log("type_many: quét lại form để gửi bản đồ mới")
+        keep = out.frame_before
+        self._comp = self._comp_origin = self._comp_patch = None
+        try:
+            await self._scan_form(replace(op, skill="scan_form", capture="after",
+                                          options={"map_id": self._fmap.map_id}), out)
+        except (ActionStop, DeviceError) as e:
+            log(f"type_many: quét lại không được ({getattr(e, 'code', e)}) -> không gửi bản đồ mới")
+            out.form = out.form_png = None
+        finally:
+            out.frame_before = keep
 
     async def _skill_select(self, op: Operation, out: Outcome) -> bool:
         d, value = self.d, op.value

@@ -1597,6 +1597,49 @@ def form_changes(before: np.ndarray, after: np.ndarray, area: tuple, skip: list,
             x0 + max(b[2] for b in boxes), y0 + max(b[3] for b in boxes))
 
 
+# 0.7.0 type_many: a table whose picture moved up / down between two screenshots (it
+# scrolled by itself after Enter: run 2026-12-11, 116 px). Mean grey difference at the
+# best shift at most MOVE_RATIO of the one without shifting; under MOVE_FLAT at no
+# shift nothing moved (a few values changed only).
+MOVE_FLAT = 1.0
+MOVE_RATIO = 0.5
+
+
+def vertical_shift(before: np.ndarray, after: np.ndarray, box: tuple, max_dy: int) -> int:
+    """How far (px, + = down) the picture inside box (x0, y0, x1, y1) moved between
+    two grey screenshots of one scale; 0 = it did not move (values changing in some
+    cells is no move: most of the picture is then best matched where it was). Give
+    the body of a table, without its header (the header stays: it hides the move).
+    Rows that look alike (empty ones) can make the amount off by whole rows on a
+    small screenshot; whether it moved (not 0) is what is sure."""
+    if before.shape != after.shape:
+        return 0
+    x0, y0, x1, y1 = (int(v) for v in box)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(before.shape[1], x1), min(before.shape[0], y1)
+    a = before[y0:y1, x0:x1:2].astype(np.float32)
+    b = after[y0:y1, x0:x1:2].astype(np.float32)
+    h = a.shape[0]
+    if h < 8 or a.shape[1] < 4:
+        return 0
+    max_dy = min(int(max_dy), h // 2)
+
+    def cost(dy):
+        if dy >= 0:
+            return float(np.abs(a[:h - dy] - b[dy:]).mean())
+        return float(np.abs(a[-dy:] - b[:h + dy]).mean())
+    still = cost(0)
+    if still < MOVE_FLAT:
+        return 0
+    best, low = 0, still
+    for dy in range(-max_dy, max_dy + 1):
+        if dy:
+            c = cost(dy)
+            if c < low:
+                best, low = dy, c
+    return best if best and low <= MOVE_RATIO * still else 0
+
+
 # --- debug picture ---------------------------------------------------------------------
 
 COLOURS = {"input_box": (0, 0, 255), "dropdown": (0, 120, 255), "small_square": (255, 0, 255),

@@ -10,7 +10,7 @@ V = 2
 
 # Skills this machine carries out (sent in `hello.skills`).
 SKILLS = ("type", "select", "click", "check", "key", "read", "wait", "screenshot", "open_window",
-          "scan_form", "move_pointer", "scroll")
+          "scan_form", "move_pointer", "scroll", "type_many")
 # Skills that act on a box of a scan_form map when the target names one
 # (target.component, 2026-12-05).
 COMPONENT_SKILLS = ("type", "select", "check", "click", "read", "move_pointer", "scroll")
@@ -18,6 +18,11 @@ COMPONENT_SKILLS = ("type", "select", "check", "click", "read", "move_pointer", 
 SCROLL_WAYS = ("down", "up")
 SCROLL_STEPS_MAX = 20
 ALSO_SHOOT_MAX = 5
+# type_many (0.7.0, 2026-12-16): several boxes of one scan_form map typed into in one
+# operation (options.cells), each checked as a `type` is; one look at the end.
+TYPE_MANY_MAX = 20
+RESCAN_WAYS = ("on_change", "always", "never")
+STOP_IF_CHANGED_MAX = 20
 # Once one of these has touched the software it is never repeated (§5.2).
 NOT_REPEATABLE = ("click", "key", "scroll")
 # Skills that need `target.description`.
@@ -142,7 +147,8 @@ def result(op_id: str, session_id: str, status: str, *, acted: bool = False,
     # scan_form / target.component (2026-12-05): form, field_shot, also_shots,
     # form_changed, changed_box (+ this machine's also_shots_missing) - only when set
     for key, val in (extra or {}).items():
-        if val is not None or key == "changed_box":     # null: nothing else changed
+        if val is not None or key in ("changed_box", "cells_stop"):   # null: nothing else
+                                                                     # changed / all done
             out[key] = val
     return out
 

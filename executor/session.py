@@ -365,8 +365,18 @@ class Session:
         if out.form_changed is not None:
             extra["form_changed"] = out.form_changed
             extra["changed_box"] = out.changed_box
+        if out.cells is not None:
+            # type_many (0.7.0): each cell with its own picture
+            cells = []
+            for i, rec in enumerate(out.cells):
+                rec = dict(rec)
+                rec["field_shot"] = await send("field", out.cell_pngs.get(i))
+                cells.append(rec)
+            extra["cells"] = cells
+            extra["cells_done"] = out.cells_done or 0
+            extra["cells_stop"] = out.cells_stop
         out.form_png = out.field_png = None
-        out.also_pngs = {}
+        out.also_pngs, out.cell_pngs = {}, {}
         return extra
 
     async def _stop(self, reason: str, note: str = "") -> None:
