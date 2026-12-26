@@ -32,7 +32,7 @@ OFFICE_URL = os.environ.get("OFFICE_URL", "")
 OFFICE_CA_FILE = os.environ.get("OFFICE_CA_FILE", "")
 # Machine keys (machine_key) of the paired devices. A secret: written 0600.
 EXECUTOR_KEYS = os.environ.get("EXECUTOR_KEYS", str(HERE / "executor_keys.json"))
-EXECUTOR_VERSION = "0.7.0"
+EXECUTOR_VERSION = "0.7.1"
 # `hello.group`: the machines of one linux-agent share its GPU, so AgentOffice runs one
 # run at a time per group. Default: this host's name (same for every paired device).
 EXECUTOR_GROUP = (os.environ.get("EXECUTOR_GROUP", "").strip() or socket.gethostname())[:128]
@@ -177,6 +177,14 @@ SAVE_IMAGES = _flag("SAVE_IMAGES", "false")
 # only - never text or pictures.
 ROLE_KIND = _flag("ROLE_KIND", "true")
 ROLES_DIR = os.environ.get("ROLES_DIR", str(HERE / "data" / "roles"))
+# P1 (0.7.1): the window in front known without the model when nothing is new on the
+# screen since it was confirmed (executor/winmemory.py). Per window it first runs in
+# shadow (the model still asked, the two compared) until WINDOW_TRUST_AFTER agreements
+# in a row. The counts are kept in WINDOWS_DIR (titles hashed: no text, no picture);
+# empty = in memory only. WINDOW_MEMORY=false: off (the model at every look, as 0.7.0).
+WINDOW_MEMORY = _flag("WINDOW_MEMORY", "true")
+WINDOWS_DIR = os.environ.get("WINDOWS_DIR", str(HERE / "data" / "windows"))
+WINDOW_TRUST_AFTER = int(os.environ.get("WINDOW_TRUST_AFTER", "3"))
 IMAGE_DIR = os.environ.get("IMAGE_DIR", "debug_images")
 DEBUG = _flag("AGENT_DEBUG", "false")
 

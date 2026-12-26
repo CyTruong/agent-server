@@ -32,7 +32,15 @@ from typing import Any
 import formscan
 import numpy as np
 from agent_log import log
-from config import INPUT_TOOLS, MO_APP, ROLE_KIND, WINDOW_READ_W
+from config import (
+    INPUT_TOOLS,
+    MO_APP,
+    ROLE_KIND,
+    WINDOW_MEMORY,
+    WINDOW_READ_W,
+    WINDOW_TRUST_AFTER,
+    WINDOWS_DIR,
+)
 from imaging import (
     CHANGE_GRID,
     changed_box,
@@ -51,6 +59,7 @@ from matching import (
     entry_coverage,
     label_is,
     loosely_contains,
+    title_key,
     value_in,
     window_allowed,
 )
@@ -90,6 +99,16 @@ from .titlebar import (
     parse_choice,
     strip_box,
     text_rows,
+)
+from .winmemory import (
+    LOOK_MAX_AGE,
+    SMALL_CHANGE,
+    STRIKES_MAX,
+    Look,
+    WindowMemory,
+    same_native,
+    what_moved,
+    window_key,
 )
 from .window import (
     DIALOG_BODY_PROMPT,
@@ -243,6 +262,8 @@ BRING_WAY_S = {"seen": 12, "pointed": 20}
 WAS_THERE = 0.85        # edges of a window's area alike before / after: it was on screen already
 SAME_TITLE = 0.6         # titles this alike (SequenceMatcher on _norm) name one window
 SAME_BAR_PX = 6           # two title lines this close are one (cascaded windows: ~20 px apart)
+SAME_LINE_PX = 12         # P1 shadow: title lines this close in y (cascaded: 20-30 px apart)
+SAME_BOX_IOU = 0.5        # ... with boxes overlapping this much (side by side: ~0) are one
 TOGGLE_MAX = 12          # scan_form: unsure check boxes asked about in one picture, at most
 TOGGLE_ZOOM = 3         # ... each enlarged this much
 TOGGLE_PROMPT = (
@@ -544,6 +565,12 @@ class Actions:
         if not isinstance(getattr(device, "titles", None), TitleMemory):
             device.titles = TitleMemory()
         self.titles = device.titles
+        # P1 (0.7.1): the window last confirmed in front + per window the shadow counts
+        # (kept with the device: across operations and sessions)
+        if not isinstance(getattr(device, "winmem", None), WindowMemory):
+            device.winmem = WindowMemory(WINDOWS_DIR or None, getattr(device, "device_id", ""),
+                                         WINDOW_TRUST_AFTER)
+        self.winmem = device.winmem
         self._note = ""          # why the operation is still waiting (for a timeout)
         self._started = False    # the options passed: the operation began
         self._allowed: list = []
@@ -836,12 +863,15 @@ class Actions:
         if acted and after is not None and op.skill != "type_many":   # checked per cell
             # Only the screenshots tell what happened. Unchanged outside the spot the
             # action itself changes -> same window, no new dialog, no model call.
-            if changed_outside(before, after, self._expected_change(op, out)):
+            expected = self._expected_change(op, out)
+            if changed_outside(before, after, expected):
                 win_after = await self._window(after)
                 self._report(win_after, allowed)
                 if (win_after and is_new_dialog(win, win_after, d.scr_w * d.scr_h, allowed)
                         and not self._was_there(before, after, win_after)):
                     out.dialogs = [await self._dialog(win_after)]
+            else:
+                self._advance_look(after, expected)    # P1: the next operation's look
         await self._caret_picture(out)
 
     def _was_there(self, before: bytes | None, after: bytes, win: Window) -> bool:
@@ -936,20 +966,160 @@ class Actions:
         written that way ("* - Notepad").
         With a scan_form map at hand (target.component, scan_form again, or the
         session's latest map of target.window - _window_map): first the map's own
-        picture (_window_by_map) - no model when it is there and active."""
+        picture (_window_by_map) - no model when it is there and active.
+        P1 (0.7.1): then the window last CONFIRMED in front, when nothing is new on the
+        screen since (_window_unchanged, executor/winmemory.py) - no model once that
+        window has agreed with the model TRUST_AFTER times in a row (shadow before)."""
         d = self.d
         fmap = self._fmap or self._wmap
         if fmap is not None and (allowed is None or (fmap is self._wmap and fmap.entry in allowed)):
             win = await self._window_by_map(frame, fmap)
             if win is not None:
+                self._keep_look(frame, win)
                 return win
+        names = [e for e in (self._allowed if allowed is None else allowed)
+                 if isinstance(e, str) and e.strip()]
+        fast = await self._window_unchanged(frame, names)
+        if fast is not None and fast[1]:
+            return fast[0]
         win = parse_window(await d.ask([window_image(frame)], WINDOW_PROMPT), d.scr_w, d.scr_h)
         if win is None:
             log("cửa sổ ở trước: model không đọc được")
+        else:
+            win = await self._identify(frame, win, names, retry=True)
+        if fast is not None:
+            self._shadow(fast[0], fast[2], win)
+        self._keep_look(frame, win)
+        return win
+
+    # --- P1: the window in front when nothing is new on the screen (winmemory.py) -----
+
+    async def _window_unchanged(self, frame: bytes | None, allowed: list) -> tuple | None:
+        """(the window last confirmed in front, whether that answer is trusted, its
+        key) when NOTHING is new on the screen since that confirmation: this
+        screenshot is that one pixel for pixel (winmemory.quiet - a window or dialog
+        that came up, anywhere, changes pixels) and its title bar strip, captured
+        AGAIN at native resolution, is the strip captured then (winmemory.same_native
+        - a window that lost the focus draws its title pale; anything over the bar
+        covers it). None: the model looks, as before."""
+        d, mem = self.d, self.winmem
+        look = mem.look
+        if not WINDOW_MEMORY or look is None or not frame or not d.scr_w:
             return None
-        allowed = [e for e in (self._allowed if allowed is None else allowed)
-                   if isinstance(e, str) and e.strip()]
-        return await self._identify(frame, win, allowed, retry=True)
+        screen = (d.scr_w, d.scr_h)
+        if look.screen != screen or time.monotonic() - look.at > LOOK_MAX_AGE:
+            mem.look = None
+            return None
+        if mem.disabled(look.key, screen):
+            return None
+        moved = what_moved(look.frame, frame)
+        if moved is not None:
+            if moved["pixels"] is not None and moved["pixels"] <= SMALL_CHANGE:
+                # a near miss, kept in the log to see what keeps a screen from being quiet
+                log(f"cửa sổ ở trước: màn hình khác lần xác nhận trước ở một vùng nhỏ "
+                    f"({moved['pixels']} điểm ảnh, vùng {list(moved['box'])} trên ảnh chụp) "
+                    "-> hỏi model")
+            return None
+        shot, native = await d.capture_region(*look.region)
+        if shot is None or not native or not same_native(look.strip, shot):
+            log("cửa sổ ở trước: màn hình như lần xác nhận trước nhưng thanh tiêu đề (ảnh gốc) "
+                "đã khác -> hỏi model")
+            return None
+        win = replace(look.window, source="template", active=True, bar_shot=(look.region, shot))
+        win.entry = (look.window.entry if look.window.entry in allowed
+                     else self._title_entry(win, allowed))
+        trusted = mem.trusted(look.key, screen)
+        if trusted:
+            look.frame, look.at = frame, time.monotonic()
+            log(f"cửa sổ ở trước: màn hình không đổi từ lần xác nhận trước, thanh tiêu đề y hệt "
+                f"-> vẫn là '{win.title[:40]}', không gọi model")
+        else:
+            done = mem.counts(look.key, screen).get("agree", 0)
+            log(f"cửa sổ ở trước (P1 chạy thử {done}/{mem.trust_after}): màn hình không đổi -> "
+                f"bộ nhớ nói vẫn là '{win.title[:40]}'; vẫn hỏi model để đối chiếu")
+        return win, trusted, look.key
+
+    def _shadow(self, fast: Window, key: str, win: Window | None) -> None:
+        """P1 in shadow: the memory's answer `fast` against the model's look `win`
+        (which is the one used). Agreements in a row make the memory trusted for that
+        window; a disagreement starts the count again and forgets the look."""
+        mem, screen = self.winmem, (self.d.scr_w, self.d.scr_h)
+        same = self._same_answer(fast, win)
+        if same is None:
+            log("P1 chạy thử: model không cho câu trả lời rõ (không đọc được / không đo được "
+                "tiêu đề) -> không tính lần này")
+            return
+        if same:
+            n = mem.agree(key, screen)
+            log(f"P1 chạy thử: model cũng nói '{fast.title[:40]}' đang ở trước "
+                f"({min(n, mem.trust_after)}/{mem.trust_after})"
+                + (" -> từ giờ cửa sổ này không gọi model khi màn hình không đổi"
+                   if n == mem.trust_after else ""))
+            return
+        strikes = mem.disagree(key, screen)
+        log(f"P1 chạy thử: LỆCH - bộ nhớ nói '{fast.title[:40]}', model nói "
+            f"'{(win.title if win else '?')[:40]}' (active={win.active if win else None}) -> "
+            f"đếm lại từ đầu, lệch lần {strikes}/{STRIKES_MAX}"
+            + (" -> TẮT P1 cho cửa sổ này" if strikes >= STRIKES_MAX else ""))
+
+    @staticmethod
+    def _same_answer(fast: Window, win: Window | None) -> bool | None:
+        """Whether the model's look names, as the window in front, the window the
+        memory named. None: nothing to compare with (nothing read, no box, or the
+        model's window not settled active / greyed)."""
+        if win is None or not win.box:
+            return None
+        # one title (or one entry: a title misread) AND the same title line - two
+        # cascaded windows (~20-30 px apart) are two windows even with one title
+        same_title = bool(title_key(fast.title)) and title_key(fast.title) == title_key(win.title)
+        if fast.bar_point and win.bar_point:
+            # x is not compared: a map's bar point sits at a third of the bar, a read
+            # title line's in its middle; the boxes overlapping tells side by side apart
+            close = (abs(fast.bar_point[1] - win.bar_point[1]) <= SAME_LINE_PX
+                     and iou(fast.box, win.box) >= SAME_BOX_IOU)
+            same = close and (same_title or bool(fast.entry and fast.entry == win.entry))
+        else:
+            same = same_title
+        if win.active is False:
+            return False if same else None      # that very window, drawn greyed
+        if win.active is None:
+            return None
+        return same
+
+    def _keep_look(self, frame: bytes | None, win: Window | None) -> None:
+        """A look that CONFIRMED the window in front - its box, an allowed entry, its
+        title bar read or matched by pixels, drawn active, its strip captured at native
+        resolution - is the one the next screenshots are compared with (P1). Anything
+        less leaves the earlier look (a screen like ITS screenshot still shows that
+        window in front)."""
+        d, mem = self.d, self.winmem
+        if (not WINDOW_MEMORY or win is None or not frame or not d.scr_w or not win.box
+                or not win.entry or win.active is not True or win.bar_shot is None
+                or win.source not in ("titlebar", "template")):
+            return
+        region, shot = win.bar_shot
+        try:
+            strip = formscan.gray_of(shot)
+        except Exception:  # noqa: BLE001 - unreadable
+            return
+        mem.look = Look(frame, replace(win, bar_shot=None), tuple(int(v) for v in region), strip,
+                        (d.scr_w, d.scr_h), time.monotonic(), window_key(win))
+
+    def _advance_look(self, frame: bytes | None, keep: tuple | None) -> None:
+        """Our own step changed the screen only where it acts (`keep`, 0..1 box: the
+        box typed into): the window confirmed in front still is, its look moves on to
+        this screenshot. A change anywhere else leaves the look where it was - the
+        next look then asks the model."""
+        look = self.winmem.look
+        if look is None or not frame or frame is look.frame:
+            return
+        moved = what_moved(look.frame, frame, keep)
+        if moved is None:
+            look.frame, look.at = frame, time.monotonic()
+            return
+        where = (f" ({moved['pixels']} điểm ảnh, vùng {list(moved['box'])} trên ảnh chụp)"
+                 if moved["pixels"] is not None and moved["pixels"] <= SMALL_CHANGE else "")
+        log(f"P1: màn hình đổi ngoài chỗ vừa thao tác{where} -> lần nhìn sau hỏi model")
 
     async def _identify(self, frame: bytes, win: Window, allowed: list,
                         retry: bool, beat: int | None = None) -> Window:
@@ -969,6 +1139,7 @@ class Actions:
         strip, native = await d.capture_region(*box)
         if strip is None or not native:
             return win
+        win.bar_shot = (box, strip)          # P1: what its bar looked like (natively)
         origin = box[:2]
         bar = bar_part(strip, origin, win.box, d.scr_h, scr_w=d.scr_w)
         line = bar_line(strip, origin, win.box, d.scr_h, scr_w=d.scr_w)
@@ -1186,7 +1357,8 @@ class Actions:
             log(f"wait: thanh tiêu đề đã học của '{target[:40]}' vẫn ở chỗ cũ và đang hoạt động "
                 f"(tương phản {contrast}) -> không gọi model")
             return Window(title=found[1], box=box, entry=found[0], source="template",
-                          active=True, bar_point=point, contrast=contrast)
+                          active=True, bar_point=point, contrast=contrast,
+                          bar_shot=(sbox, strip))
         return None
 
     async def _contrast_of(self, win: Window) -> int | None:
@@ -1781,6 +1953,7 @@ class Actions:
             # text even on the 1280x720 screenshot (measured: darkest 0 vs 137).
             if own:
                 self._comp_origin = self._comp_origin or origin
+            win.bar_shot = known[2]
             log("cửa sổ ở trước: nhận ra bằng ảnh đã quét, thanh tiêu đề y như lần kiểm tra "
                 "trước -> không chụp lại" + ("" if own else f" (bản đồ {fmap.map_id})"))
             return win
@@ -1800,10 +1973,11 @@ class Actions:
                                                         pad + dx:pad + dx + min(bw, TITLE_PART)]))
         if contrast is None or contrast < ACTIVE_CONTRAST:
             return None
+        win.bar_shot = ((bx - pad, by - pad, bw + 2 * pad, bh + 2 * pad), image)
         if strip is not None:
             if len(self._bars_ok) >= 64:          # maps of old sessions
                 self._bars_ok.clear()
-            self._bars_ok[fmap.map_id] = (origin, strip)
+            self._bars_ok[fmap.map_id] = (origin, strip, win.bar_shot)
         if own:
             self._comp_origin = self._comp_origin or origin
         log("cửa sổ ở trước: nhận ra bằng ảnh đã quét (scan_form) + thanh tiêu đề, không gọi model"
@@ -2617,8 +2791,10 @@ class Actions:
                 log(f"type_many: cửa sổ ở trước giờ là '{(out.window or '?')[:60]}' -> dừng")
                 return "window"
             self._seen = Seen(after, win_after, time.monotonic())
-        elif seen is not None:
-            seen.frame, seen.at, seen.stale = after, time.monotonic(), False
+        else:
+            if seen is not None:
+                seen.frame, seen.at, seen.stale = after, time.monotonic(), False
+            self._advance_look(after, expected)        # P1
         if before is not None and grids and d.img_w and d.scr_w:
             k = d.img_w / d.scr_w
             try:
@@ -2876,6 +3052,8 @@ class Actions:
                 win = await self._target_bar_active(op.window)
                 if win is None:
                     win = await self._window(frame, names)
+                else:
+                    self._keep_look(frame, win)
                 entry, name = self._report(win, names)
                 if entry and self._is_target(win, op.window):
                     out.confidence = 0.8 if win.source == "vision" else 0.9

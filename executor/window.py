@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from matching import _norm, window_allowed
 
@@ -52,6 +52,9 @@ class Window:
     active: bool | None = None  # its title drawn as the active window's (None: unknown)
     bar_point: tuple | None = None   # screen point on its title text (a click there raises it)
     contrast: int | None = None      # its title text's contrast (titlebar.bar_contrast), measured
+    # ((x, y, w, h) on the screen, image) of its title bar strip captured at native
+    # resolution while it was looked at (P1, executor/winmemory.py)
+    bar_shot: tuple | None = field(default=None, repr=False, compare=False)
 
     @property
     def composite(self) -> str | None:
